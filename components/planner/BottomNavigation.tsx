@@ -1,18 +1,16 @@
 'use client';
 
-import { CalendarClock, ListChecks, Plus, Settings2, Sun } from 'lucide-react';
+import { CalendarClock, Plus, Sun } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { PlannerView } from '@/lib/planner-types';
 
 const items: Array<{
-  key: Extract<PlannerView, 'today' | 'tasks' | 'plan' | 'settings'>;
+  key: Extract<PlannerView, 'today' | 'plan'>;
   label: string;
   icon: typeof Sun;
 }> = [
-  { key: 'today', label: 'Today', icon: Sun },
-  { key: 'tasks', label: 'Tasks', icon: ListChecks },
-  { key: 'plan', label: 'Plan', icon: CalendarClock },
-  { key: 'settings', label: 'Settings', icon: Settings2 },
+  { key: 'today', label: 'いま', icon: Sun },
+  { key: 'plan', label: '予定', icon: CalendarClock },
 ];
 
 export function BottomNavigation({
@@ -21,18 +19,17 @@ export function BottomNavigation({
   onQuickAdd,
 }: {
   active: PlannerView;
-  onChange: (view: 'today' | 'tasks' | 'plan' | 'settings') => void;
+  onChange: (view: 'today' | 'plan') => void;
   onQuickAdd: () => void;
 }) {
-  const [first, second, third, fourth] = items;
+  const [today, plan] = items;
   return (
     <nav
       aria-label="画面切り替え"
       className="safe-bottom fixed inset-x-0 bottom-0 z-40 border-t border-ink/8 bg-paper/92 backdrop-blur-xl"
     >
-      <div className="mx-auto grid h-14 max-w-[560px] grid-cols-5 items-center px-2">
-        <NavButton item={first} active={active} onChange={onChange} />
-        <NavButton item={second} active={active} onChange={onChange} />
+      <div className="mx-auto grid h-14 max-w-[420px] grid-cols-3 items-center px-6">
+        <NavButton item={today} active={active} onChange={onChange} />
         <button
           onClick={onQuickAdd}
           aria-label="予定をすばやく追加"
@@ -40,8 +37,7 @@ export function BottomNavigation({
         >
           <Plus className="size-5" />
         </button>
-        <NavButton item={third} active={active} onChange={onChange} />
-        <NavButton item={fourth} active={active} onChange={onChange} />
+        <NavButton item={plan} active={active} onChange={onChange} />
       </div>
     </nav>
   );
@@ -54,7 +50,7 @@ function NavButton({
 }: {
   item: (typeof items)[number];
   active: PlannerView;
-  onChange: (view: 'today' | 'tasks' | 'plan' | 'settings') => void;
+  onChange: (view: 'today' | 'plan') => void;
 }) {
   const Icon = item.icon;
   const isActive = active === item.key;

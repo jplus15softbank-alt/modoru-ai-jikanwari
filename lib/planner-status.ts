@@ -57,19 +57,19 @@ export function deriveDayStatus(
     return {
       state: 'HEAVILY_BEHIND',
       greeting,
-      message: '今日はかなり予定が変わりました。必要なものだけ残せます。',
+      message: '予定どおりでなくても大丈夫。今から先だけ整えられます。',
     };
   }
   if (overdueMinutes > 10 || pushedToTomorrow === 1) {
     return {
       state: 'SLIGHTLY_BEHIND',
       greeting,
-      message: '少し予定がずれています。今からでも整えられます。',
+      message: '少し予定がずれています。ひとこと教えれば、残りを直せます。',
     };
   }
   return {
     state: 'ON_TRACK',
     greeting,
-    message: '今日もあと少しです。順調に進んでいます。',
+    message: '今やることだけ見れば大丈夫です。',
   };
 }

@@ -15,6 +15,7 @@ import { RescheduleSheet } from '@/components/planner/RescheduleSheet';
 import { WeeklyBoxSheet } from '@/components/planner/WeeklyBoxSheet';
 import { RoutineSheet } from '@/components/planner/RoutineSheet';
 import { EditDurationSheet } from '@/components/planner/EditDurationSheet';
+import type { OverdueResult } from '@/components/planner/OverdueCheckCard';
 import {
   EndDaySheet,
   type EndDayDestination,
@@ -51,6 +52,37 @@ import type {
   Task,
   WeeklyTask,
 } from '@/lib/planner-types';
+
+function replanReasonFromText(text: string) {
+  if (/寝坊|寝過ご/.test(text)) return 'overslept';
+  if (/疲れ|しんど|飽き/.test(text)) return 'tired';
+  if (/急|予定が入|呼び出/.test(text)) return 'urgent';
+  if (/YouTube|動画|サボ|だらだら|ゲームしてしま/.test(text)) {
+    return 'procrastinated';
+  }
+  if (/長引|押した|遅れ|途中|しかでき/.test(text)) return 'overrun';
+  return 'other';
+}
+
+function reportedMinutesFromText(text: string) {
+  const match =
+    text.match(/(\d+(?:\.\d+)?)\s*(時間|分)\s*(?:しか|だけ)/) ??
+    text.match(/(\d+(?:\.\d+)?)\s*(時間|分)(?=\s*(?:でき|やった|進んだ))/);
+  if (!match) return undefined;
+  return Math.max(
+    1,
+    Math.round(Number(match[1]) * (match[2] === '時間' ? 60 : 1)),
+  );
+}
+
+function requestedTaskFromText(text: string) {
+  const match = text.match(
+    /今から\s*(.+?)\s*(?:に?行きたい|を?したい|を?やりたい)(?:[。！!]|$)/,
+  );
+  if (!match || /別のこと/.test(match[1])) return undefined;
+  const title = taskTitleFromLine(match[1].replace(/(?:に|を)$/, '').trim(), 0);
+  return title.startsWith('タスク ') ? undefined : title;
+}
 
 export default function Home() {
   const planDateRef = useRef(todayKey());
@@ -90,7 +122,7 @@ export default function Home() {
   const [isOrganizingDay, setIsOrganizingDay] = useState(false);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
   const [editDuration, setEditDuration] = useState('45');
-  const [selectedReason, setSelectedReason] = useState<string | null>(null);
+  const [replanText, setReplanText] = useState('');
   const [notice, setNotice] = useState('無理のないペースで組んでいます');
   const [undoSnapshot, setUndoSnapshot] = useState<Task[] | null>(null);
   const [undoLabel, setUndoLabel] = useState('直前の操作を取り消せます');
@@ -271,9 +303,22 @@ export default function Home() {
     () => tasks.find((task) => task.status === 'todo' && task.isRunning),
     [tasks],
   );
+  const overdueTask = useMemo(
+    () =>
+      selectedPlanDate === planDateKey(settings)
+        ? remaining.find(
+            (task) =>
+              !task.isRunning && task.end <= planningNow && !task.tomorrow,
+          )
+        : undefined,
+    [remaining, planningNow, selectedPlanDate, settings],
+  );
   const activeTask = useMemo(
-    () => runningTask ?? currentTask ?? remaining[0],
-    [runningTask, currentTask, remaining],
+    () =>
+      runningTask ??
+      (currentTask?.id !== overdueTask?.id ? currentTask : undefined) ??
+      remaining.find((task) => task.id !== overdueTask?.id),
+    [runningTask, currentTask, remaining, overdueTask],
   );
   const draftTasks = useMemo(
     () =>
@@ -324,11 +369,6 @@ export default function Home() {
         }),
     [input, priorityChoices, durationChoices, settings, estimates],
   );
-  const completed = tasks.filter((task) => task.status === 'done').length;
-  const skipped = tasks.filter((task) => task.status === 'skipped').length;
-  const progress = tasks.length
-    ? Math.round((completed / tasks.length) * 100)
-    : 0;
   const replanChanges = tasks.filter((task) => task.changeReason);
   const recurringItems = savedItems.filter(
     (item) => item.recurrence !== 'none',
@@ -595,19 +635,12 @@ export default function Home() {
       durationOverrides,
     );
     if (!next.length) return;
-    const completedPastPlans = next.filter(
-      (task) => task.status === 'done',
-    ).length;
     setTasks(next);
     saveTodayPlan(next, input.trim());
     setIsQuickAddOpen(false);
     setView(isCurrentDate ? 'today' : 'plan');
     setUndoSnapshot(null);
-    setNotice(
-      completedPastPlans > 0
-        ? `過去の固定予定${completedPastPlans}件は完了として、残りを組みました`
-        : `${next.length}件を、休憩をはさみながら組みました`,
-    );
+    setNotice(`${next.length}件を、休憩をはさみながら組みました`);
     void postPlanner({
       action: 'save_items',
       items: next.map((task) => ({
@@ -654,51 +687,6 @@ export default function Home() {
       planned: activeTask.originalDuration,
       actual,
     }).catch(() => undefined);
-  }
-  function extendCurrent() {
-    if (!activeTask) return;
-    remember(`「${activeTask.title}」の15分延長を取り消せます`);
-    const next = buildSchedule(
-      tasks.map((task) =>
-        task.id === activeTask.id
-          ? {
-              ...task,
-              duration: task.duration + 15,
-              originalDuration: task.originalDuration + 15,
-              end: task.end + 15,
-            }
-          : task,
-      ),
-      planningNow,
-      undefined,
-      settings.dayStart,
-      settings.dayEnd,
-    );
-    setTasks(next);
-    saveTodayPlan(next);
-    setNotice('15分延長しました。間違いなら下のボタンで戻せます');
-  }
-  function skipCurrent() {
-    if (!activeTask) return;
-    remember(`「${activeTask.title}」のスキップを取り消せます`);
-    const now = Date.now();
-    const next = buildSchedule(
-      tasks.map((task) =>
-        task.id === activeTask.id
-          ? {
-              ...pauseTaskValue(task, now),
-              status: 'skipped' as const,
-            }
-          : task,
-      ),
-      planningNow,
-      undefined,
-      settings.dayStart,
-      settings.dayEnd,
-    );
-    setTasks(next);
-    saveTodayPlan(next);
-    setNotice('スキップしました。間違いなら下のボタンで戻せます');
   }
   function openEndDay() {
     const unfinished = tasks.filter((task) => task.status === 'todo');
@@ -802,29 +790,166 @@ export default function Home() {
       setIsOrganizingDay(false);
     }
   }
-  function applyReplan() {
-    remember('時間割の組み直しを取り消せます');
-    const next = addReplanReasons(
-      tasks,
-      buildSchedule(
-        tasks,
-        planningNow,
-        selectedReason ?? undefined,
-        settings.dayStart,
-        settings.dayEnd,
-      ),
-      selectedReason ?? undefined,
+  function resolveOverdueTask(task: Task, result: OverdueResult) {
+    remember(`「${task.title}」の回答を取り消せます`);
+    const now = Date.now();
+    const completedMinutes =
+      result === 'done'
+        ? task.originalDuration
+        : result === 'partial'
+          ? Math.max(5, Math.round(task.originalDuration / 2 / 5) * 5)
+          : 0;
+    const remainingMinutes = Math.max(
+      5,
+      task.originalDuration - completedMinutes,
     );
+    const updated = tasks.map((item) => {
+      if (item.id !== task.id) return item;
+      if (result === 'done') {
+        return {
+          ...item,
+          status: 'done' as const,
+          actualMinutes: completedMinutes,
+          completedAt: new Date(now).toISOString(),
+          isRunning: false,
+          startedAt: undefined,
+          changeReason: undefined,
+        };
+      }
+      return {
+        ...item,
+        fixed: false,
+        flexible: false,
+        fixedStart: undefined,
+        windowStart: undefined,
+        windowEnd: undefined,
+        duration:
+          result === 'partial' ? remainingMinutes : item.originalDuration,
+        originalDuration:
+          result === 'partial' ? remainingMinutes : item.originalDuration,
+        actualMinutes: 0,
+        isRunning: false,
+        startedAt: undefined,
+        changeReason:
+          result === 'partial'
+            ? `途中までできたため、残り${remainingMinutes}分を現在時刻から再調整`
+            : 'できなかったため、現在時刻から再調整',
+      };
+    });
+    const next = buildSchedule(
+      updated,
+      planningNow,
+      undefined,
+      settings.dayStart,
+      settings.dayEnd,
+    );
+    setTasks(next);
+    saveTodayPlan(next);
+    setNotice(
+      result === 'done'
+        ? 'できたことを記録しました。次の予定へ進みます'
+        : result === 'partial'
+          ? `できた分を残して、残り${remainingMinutes}分を組み直しました`
+          : '大丈夫です。この予定を今からできる位置へ動かしました',
+    );
+    if (completedMinutes > 0) {
+      void postPlanner({
+        action: 'record_actual',
+        date: planDateRef.current,
+        title: task.title,
+        planned: task.originalDuration,
+        actual: completedMinutes,
+      }).catch(() => undefined);
+    }
+  }
+
+  function applyReplan() {
+    const message = replanText.trim();
+    if (!message) return;
+    remember('時間割の組み直しを取り消せます');
+    const reason = replanReasonFromText(message);
+    const reportedMinutes = reportedMinutesFromText(message);
+    const requestedTask = requestedTaskFromText(message);
+    const now = Date.now();
+    let base = tasks.map((task) =>
+      task.isRunning ? pauseTaskValue(task, now) : task,
+    );
+
+    if (activeTask && /途中|しかでき/.test(message)) {
+      const completedMinutes = Math.min(
+        activeTask.originalDuration - 5,
+        reportedMinutes ??
+          Math.max(5, Math.round(activeTask.originalDuration / 2 / 5) * 5),
+      );
+      if (completedMinutes > 0) {
+        const remainder = Math.max(
+          5,
+          activeTask.originalDuration - completedMinutes,
+        );
+        base = base.map((task) =>
+          task.id === activeTask.id
+            ? {
+                ...task,
+                fixed: false,
+                flexible: false,
+                fixedStart: undefined,
+                windowStart: undefined,
+                windowEnd: undefined,
+                duration: remainder,
+                originalDuration: remainder,
+                actualMinutes: 0,
+              }
+            : task,
+        );
+        void postPlanner({
+          action: 'record_actual',
+          date: planDateRef.current,
+          title: activeTask.title,
+          planned: activeTask.originalDuration,
+          actual: completedMinutes,
+        }).catch(() => undefined);
+      }
+    }
+
+    if (requestedTask) {
+      const duration = Math.max(15, reportedMinutes ?? 45);
+      base = [
+        {
+          id: Date.now() + 1000,
+          title: requestedTask,
+          duration,
+          originalDuration: duration,
+          priority: 'high',
+          fixed: false,
+          start: planningNow,
+          end: planningNow + duration,
+          status: 'todo',
+          changeReason: '今やりたいこととして追加',
+        },
+        ...base,
+      ];
+    }
+
+    const rebuilt = buildSchedule(
+      base,
+      planningNow,
+      reason,
+      settings.dayStart,
+      settings.dayEnd,
+    );
+    const next = addReplanReasons(tasks, rebuilt, reason);
     const changedCount = next.filter((task) => task.changeReason).length;
     setTasks(next);
     saveTodayPlan(next);
     setNotice(
-      changedCount > 0
-        ? `${changedCount}件を変更しました。理由も下に表示しています`
-        : '予定を確認しました。大きな変更は必要ありませんでした',
+      requestedTask
+        ? `「${requestedTask}」を今に入れて、残りを組み直しました`
+        : changedCount > 0
+          ? `${changedCount}件を、今からできる形に直しました`
+          : '今の状況を反映しました。大きな変更は必要ありません',
     );
     setIsReplanOpen(false);
-    setSelectedReason(null);
+    setReplanText('');
     returnToSchedule();
   }
   function openEdit(task: Task) {
@@ -1005,16 +1130,15 @@ export default function Home() {
         <TodayScreen
           status={dayStatus}
           activeTask={activeTask}
+          overdueTask={overdueTask}
           planningNow={planningNow}
-          progress={progress}
-          completed={completed}
-          skipped={skipped}
-          total={tasks.length}
           replanChanges={replanChanges}
           tasks={tasks}
           favoriteTitles={favoriteTitles}
           isPlanLoaded={isPlanLoaded}
           onOpenNow={openNow}
+          onComplete={completeCurrent}
+          onResolveOverdue={resolveOverdueTask}
           onEdit={openEdit}
           onFavorite={toggleFavorite}
           onOpenReschedule={() => setIsReplanOpen(true)}
@@ -1082,16 +1206,12 @@ export default function Home() {
           activeTask={activeTask}
           minutesNow={minutesNow}
           planningNow={planningNow}
-          progress={progress}
-          remaining={remaining}
           undoAvailable={Boolean(undoSnapshot)}
           onUndo={undo}
           onBack={returnToSchedule}
           onComplete={completeCurrent}
-          onExtend={extendCurrent}
           onPause={pauseCurrent}
           onStart={() => activeTask && startTask(activeTask)}
-          onSkip={skipCurrent}
           onOpenReschedule={() => setIsReplanOpen(true)}
         />
       )}
@@ -1172,10 +1292,10 @@ export default function Home() {
         open={isReplanOpen}
         onOpenChange={(open) => {
           setIsReplanOpen(open);
-          if (!open) setSelectedReason(null);
+          if (!open) setReplanText('');
         }}
-        selectedReason={selectedReason}
-        onSelectReason={setSelectedReason}
+        input={replanText}
+        onInputChange={setReplanText}
         onApply={applyReplan}
       />
 

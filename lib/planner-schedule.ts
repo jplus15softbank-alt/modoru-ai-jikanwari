@@ -259,6 +259,20 @@ export function buildSchedule(
     if (
       item.fixed &&
       item.fixedStart !== undefined &&
+      item.fixedStart + duration <= from
+    ) {
+      return {
+        ...item,
+        duration,
+        start: item.fixedStart,
+        end: item.fixedStart + duration,
+        shortened: false,
+        tomorrow: false,
+      };
+    }
+    if (
+      item.fixed &&
+      item.fixedStart !== undefined &&
       item.fixedStart + duration > from
     ) {
       const start = item.fixedStart;
@@ -386,8 +400,6 @@ export function parseTasks(
     const fixedStart = timing.fixedStart;
     const fixed = !timing.flexible && fixedStart !== undefined;
     const title = taskTitleFromLine(line, index);
-    const alreadyCompleted =
-      fixedStart !== undefined && fixedStart + duration <= planningNow;
     const start = fixedStart ?? 0;
     return {
       id: Date.now() + index,
@@ -402,7 +414,7 @@ export function parseTasks(
       windowEnd: timing.windowEnd,
       start,
       end: start + duration,
-      status: (alreadyCompleted ? 'done' : 'todo') as Task['status'],
+      status: 'todo' as Task['status'],
     };
   });
   return buildSchedule(
