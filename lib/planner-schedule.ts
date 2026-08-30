@@ -26,6 +26,17 @@ export function previousPlanKey(planDate: string) {
   return dateKey(date);
 }
 
+export function addDaysKey(planDate: string, amount: number) {
+  const [year, month, day] = planDate.split('-').map(Number);
+  const date = new Date(year, month - 1, day);
+  date.setDate(date.getDate() + amount);
+  return dateKey(date);
+}
+
+export function nextPlanKey(planDate: string) {
+  return addDaysKey(planDate, 1);
+}
+
 export function planDateKey(settings: PlannerSettings) {
   const now = new Date();
   const minutes = now.getHours() * 60 + now.getMinutes();
@@ -340,6 +351,7 @@ export function parseTasks(
   now: number,
   settings: PlannerSettings,
   priorityOverrides: Record<number, Priority> = {},
+  durationOverrides: Record<number, number> = {},
 ): Task[] {
   const planningNow = toPlanningMinutes(now, settings);
   const lines = text
@@ -361,11 +373,15 @@ export function parseTasks(
           ? timing.rangeEndRaw + 1440 - timing.rangeStart
           : timing.rangeEndRaw - timing.rangeStart
         : undefined;
-    const duration = hoursMatch
+    const inferredDuration = hoursMatch
       ? Math.round(Number(hoursMatch[1]) * 60)
       : minutesMatch
         ? Number(minutesMatch[1])
         : (rangeDuration ?? 45);
+    const duration = Math.max(
+      5,
+      Math.min(720, durationOverrides[index] ?? inferredDuration),
+    );
     const priority = priorityOverrides[index] ?? priorityFromLine(line);
     const fixedStart = timing.fixedStart;
     const fixed = !timing.flexible && fixedStart !== undefined;
@@ -398,7 +414,12 @@ export function parseTasks(
   );
 }
 export function appliesToday(item: SavedItem) {
-  const day = new Date().getDay();
+  return appliesOnDate(item, todayKey());
+}
+
+export function appliesOnDate(item: SavedItem, planDate: string) {
+  const [year, month, date] = planDate.split('-').map(Number);
+  const day = new Date(year, month - 1, date).getDay();
   if (item.recurrence === 'daily') return true;
   if (item.recurrence === 'weekdays') return day >= 1 && day <= 5;
   return item.recurrence === 'custom' && item.recurrenceDays.includes(day);

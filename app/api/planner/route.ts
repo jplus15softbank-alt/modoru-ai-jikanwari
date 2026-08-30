@@ -1,5 +1,6 @@
 import {
   type DailyPlanRow,
+  type DurationEstimateRow,
   ensurePlannerSchema,
   getPlannerDb,
   type PlannerItemRow,
@@ -63,6 +64,17 @@ function sanitizePlanTasks(value: unknown) {
         ...(asText(task.changeReason)
           ? { changeReason: asText(task.changeReason).slice(0, 300) }
           : {}),
+        actualMinutes: Math.max(
+          0,
+          Math.min(2880, Number(task.actualMinutes) || 0),
+        ),
+        ...(asText(task.startedAt)
+          ? { startedAt: asText(task.startedAt).slice(0, 40) }
+          : {}),
+        isRunning: Boolean(task.isRunning),
+        ...(asText(task.completedAt)
+          ? { completedAt: asText(task.completedAt).slice(0, 40) }
+          : {}),
       },
     ];
   });
@@ -71,50 +83,61 @@ function sanitizePlanTasks(value: unknown) {
 async function readPlanner(planDate = '', previousDate = '', weekKey = '') {
   const db = getPlannerDb();
   await ensurePlannerSchema(db);
-  const [itemsResult, settings, dailyPlan, previousPlan, weeklyResult] =
-    await Promise.all([
-      db
-        .prepare(`SELECT id, title, duration, priority, fixed_start, recurrence, recurrence_days,
+  const [
+    itemsResult,
+    settings,
+    dailyPlan,
+    previousPlan,
+    weeklyResult,
+    estimatesResult,
+  ] = await Promise.all([
+    db
+      .prepare(`SELECT id, title, duration, priority, fixed_start, recurrence, recurrence_days,
       favorite, use_count, last_used_at
       FROM planner_items
       ORDER BY favorite DESC, use_count DESC, last_used_at DESC
       LIMIT 20`)
-        .all<PlannerItemRow>(),
-      db
-        .prepare(
-          'SELECT id, day_start, day_end FROM planner_settings WHERE id = 1',
-        )
-        .first<PlannerSettingsRow>(),
-      planDate
-        ? db
-            .prepare(
-              'SELECT plan_date, tasks_json, input_text, updated_at FROM daily_plans WHERE plan_date = ?',
-            )
-            .bind(planDate)
-            .first<DailyPlanRow>()
-        : Promise.resolve(null),
-      previousDate
-        ? db
-            .prepare(
-              'SELECT plan_date, tasks_json, input_text, updated_at FROM daily_plans WHERE plan_date = ?',
-            )
-            .bind(previousDate)
-            .first<DailyPlanRow>()
-        : Promise.resolve(null),
-      weekKey
-        ? db
-            .prepare(`SELECT id, week_key, title, duration, priority, created_at
+      .all<PlannerItemRow>(),
+    db
+      .prepare(
+        'SELECT id, day_start, day_end FROM planner_settings WHERE id = 1',
+      )
+      .first<PlannerSettingsRow>(),
+    planDate
+      ? db
+          .prepare(
+            'SELECT plan_date, tasks_json, input_text, updated_at FROM daily_plans WHERE plan_date = ?',
+          )
+          .bind(planDate)
+          .first<DailyPlanRow>()
+      : Promise.resolve(null),
+    previousDate
+      ? db
+          .prepare(
+            'SELECT plan_date, tasks_json, input_text, updated_at FROM daily_plans WHERE plan_date = ?',
+          )
+          .bind(previousDate)
+          .first<DailyPlanRow>()
+      : Promise.resolve(null),
+    weekKey
+      ? db
+          .prepare(`SELECT id, week_key, title, duration, priority, created_at
               FROM weekly_tasks WHERE week_key = ? ORDER BY created_at DESC, id DESC`)
-            .bind(weekKey)
-            .all<WeeklyTaskRow>()
-        : Promise.resolve({ results: [] as WeeklyTaskRow[] }),
-    ]);
+          .bind(weekKey)
+          .all<WeeklyTaskRow>()
+      : Promise.resolve({ results: [] as WeeklyTaskRow[] }),
+    db
+      .prepare(`SELECT title, sample_count, total_planned, total_actual, last_actual, updated_at
+          FROM planner_estimates ORDER BY updated_at DESC LIMIT 100`)
+      .all<DurationEstimateRow>(),
+  ]);
   return {
     items: itemsResult.results,
     settings: settings ?? { id: 1, day_start: 510, day_end: 1290 },
     daily_plan: dailyPlan ?? null,
     previous_plan: previousPlan ?? null,
     weekly_tasks: weeklyResult.results,
+    estimates: estimatesResult.results,
   };
 }
 
@@ -190,6 +213,88 @@ export async function POST(request: Request) {
           updated_at = datetime('now')`)
         .bind(planDate, JSON.stringify(tasks), inputText)
         .run();
+    } else if (body.action === 'record_actual') {
+      const title = asText(body.title).trim().slice(0, 200);
+      if (!title) {
+        return Response.json(
+          { error: '予定名が正しくありません' },
+          { status: 400 },
+        );
+      }
+      const planned = Math.max(5, Math.min(720, Number(body.planned) || 45));
+      const actual = Math.max(
+        1,
+        Math.min(1440, Number(body.actual) || planned),
+      );
+      await db
+        .prepare(`INSERT INTO planner_estimates
+          (title, sample_count, total_planned, total_actual, last_actual, updated_at)
+          VALUES (?, 1, ?, ?, ?, datetime('now'))
+          ON CONFLICT(title) DO UPDATE SET
+            sample_count = planner_estimates.sample_count + 1,
+            total_planned = planner_estimates.total_planned + excluded.total_planned,
+            total_actual = planner_estimates.total_actual + excluded.total_actual,
+            last_actual = excluded.last_actual,
+            updated_at = datetime('now')`)
+        .bind(title, planned, actual, actual)
+        .run();
+    } else if (body.action === 'organize_day') {
+      const currentDate = asPlanDate(body.currentDate);
+      const nextDate = asPlanDate(body.nextDate);
+      if (!currentDate || !nextDate) {
+        return Response.json(
+          { error: '整理する日付が正しくありません' },
+          { status: 400 },
+        );
+      }
+      const currentTasks = sanitizePlanTasks(body.currentTasks);
+      const nextTasks = sanitizePlanTasks(body.nextTasks);
+      const currentInput = asText(body.currentInput).slice(0, 20_000);
+      const nextInput = asText(body.nextInput).slice(0, 20_000);
+      const weeklyMoves = Array.isArray(body.weeklyMoves)
+        ? (body.weeklyMoves as Array<Record<string, unknown>>).slice(0, 50)
+        : [];
+      const statements = [
+        db
+          .prepare(`INSERT INTO daily_plans (plan_date, tasks_json, input_text, updated_at)
+            VALUES (?, ?, ?, datetime('now'))
+            ON CONFLICT(plan_date) DO UPDATE SET
+              tasks_json = excluded.tasks_json,
+              input_text = excluded.input_text,
+              updated_at = datetime('now')`)
+          .bind(currentDate, JSON.stringify(currentTasks), currentInput),
+        db
+          .prepare(`INSERT INTO daily_plans (plan_date, tasks_json, input_text, updated_at)
+            VALUES (?, ?, ?, datetime('now'))
+            ON CONFLICT(plan_date) DO UPDATE SET
+              tasks_json = excluded.tasks_json,
+              input_text = excluded.input_text,
+              updated_at = datetime('now')`)
+          .bind(nextDate, JSON.stringify(nextTasks), nextInput),
+        ...weeklyMoves.flatMap((item) => {
+          const title = asText(item.title).trim().slice(0, 200);
+          if (!title) return [];
+          const weekKey = asPlanDate(item.weekKey);
+          if (!weekKey) return [];
+          const duration = Math.max(
+            5,
+            Math.min(720, Number(item.duration) || 45),
+          );
+          const priority = ['high', 'medium', 'low'].includes(
+            String(item.priority),
+          )
+            ? String(item.priority)
+            : 'medium';
+          return [
+            db
+              .prepare(`INSERT INTO weekly_tasks
+                (week_key, title, duration, priority, created_at)
+                VALUES (?, ?, ?, ?, datetime('now'))`)
+              .bind(weekKey, title, duration, priority),
+          ];
+        }),
+      ];
+      await db.batch(statements);
     } else if (body.action === 'save_items') {
       const incoming = Array.isArray(body.items)
         ? (body.items as Array<Record<string, unknown>>)

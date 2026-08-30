@@ -5,6 +5,7 @@ import {
   Inbox,
   Lock,
   Pencil,
+  Play,
   Plus,
   Repeat2,
   SkipForward,
@@ -19,11 +20,13 @@ function TaskRow({
   favorite,
   onEdit,
   onFavorite,
+  onStart,
 }: {
   task: Task;
   favorite: boolean;
   onEdit: () => void;
   onFavorite: () => void;
+  onStart?: () => void;
 }) {
   const done = task.status === 'done';
   const skipped = task.status === 'skipped';
@@ -38,6 +41,15 @@ function TaskRow({
       <span className="w-11 shrink-0 font-mono text-[11px] text-ink/45">
         {task.tomorrow ? '明日' : toTime(task.start)}
       </span>
+      {task.status === 'todo' && onStart && (
+        <button
+          aria-label={`${task.title}を今から始める`}
+          onClick={onStart}
+          className="grid size-9 shrink-0 place-items-center rounded-full bg-mint-soft text-mint-dark transition hover:bg-mint/20"
+        >
+          <Play className="size-3.5 fill-current" />
+        </button>
+      )}
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-1.5">
           <span
@@ -63,6 +75,7 @@ function TaskRow({
             : task.priority === 'low'
               ? 'あとで'
               : '通常'}
+          {(task.actualMinutes ?? 0) > 0 && `・実績${task.actualMinutes}分`}
         </span>
       </span>
       <button
@@ -92,6 +105,7 @@ export function TasksScreen({
   weeklyCount,
   onEdit,
   onFavorite,
+  onStart,
   onOpenQuickAdd,
   onOpenWeekly,
   onOpenRoutine,
@@ -101,6 +115,7 @@ export function TasksScreen({
   weeklyCount: number;
   onEdit: (task: Task) => void;
   onFavorite: (task: Task) => void;
+  onStart?: (task: Task) => void;
   onOpenQuickAdd: () => void;
   onOpenWeekly: () => void;
   onOpenRoutine: () => void;
@@ -178,6 +193,7 @@ export function TasksScreen({
               favorite={favoriteTitles.has(task.title)}
               onEdit={() => onEdit(task)}
               onFavorite={() => onFavorite(task)}
+              onStart={onStart ? () => onStart(task) : undefined}
             />
           ))}
         </div>
@@ -196,6 +212,7 @@ export function TasksScreen({
                 favorite={favoriteTitles.has(task.title)}
                 onEdit={() => onEdit(task)}
                 onFavorite={() => onFavorite(task)}
+                onStart={onStart ? () => onStart(task) : undefined}
               />
             ))}
           </div>

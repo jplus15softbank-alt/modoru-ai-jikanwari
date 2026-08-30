@@ -26,6 +26,8 @@ export function TodayScreen({
   onFavorite,
   onOpenReschedule,
   onOpenQuickAdd,
+  onStart,
+  onEndDay,
 }: {
   status: DayStatus;
   activeTask: Task | undefined;
@@ -43,13 +45,10 @@ export function TodayScreen({
   onFavorite: (task: Task) => void;
   onOpenReschedule: () => void;
   onOpenQuickAdd: () => void;
+  onStart: (task: Task) => void;
+  onEndDay: () => void;
 }) {
-  const currentTaskId =
-    activeTask &&
-    planningNow >= activeTask.start &&
-    planningNow < activeTask.end
-      ? activeTask.id
-      : undefined;
+  const currentTaskId = activeTask?.isRunning ? activeTask.id : undefined;
 
   return (
     <div className="mx-auto max-w-[640px] px-4 pb-28 pt-6 sm:px-6">
@@ -107,6 +106,7 @@ export function TodayScreen({
               onEdit={onEdit}
               onFavorite={onFavorite}
               onOpenNow={onOpenNow}
+              onStart={onStart}
             />
           </div>
         </section>
@@ -126,6 +126,15 @@ export function TodayScreen({
               責めません。今からの予定だけ直します。
             </span>
           </span>
+        </button>
+      )}
+
+      {tasks.some((task) => task.status === 'todo') && (
+        <button
+          onClick={onEndDay}
+          className="mt-3 flex min-h-11 w-full items-center justify-center rounded-2xl border border-ink/10 bg-surface px-4 py-3 text-[11px] font-bold text-ink/55 transition hover:border-ink/20 hover:text-ink"
+        >
+          今日を終えて、未完了を整理する
         </button>
       )}
     </div>

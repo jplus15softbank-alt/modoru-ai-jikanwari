@@ -1,7 +1,7 @@
 'use client';
 
 import { ArrowRight, Lock, Play } from 'lucide-react';
-import { toTime } from '@/lib/planner-utils';
+import { elapsedMinutesSince, toTime } from '@/lib/planner-utils';
 import type { Task } from '@/lib/planner-types';
 
 export function NextTaskCard({
@@ -13,9 +13,14 @@ export function NextTaskCard({
   planningNow: number;
   onOpenNow: () => void;
 }) {
-  const inProgress = planningNow >= task.start && planningNow < task.end;
+  const inProgress = Boolean(task.isRunning);
+  const runningMinutes =
+    inProgress && task.startedAt
+      ? elapsedMinutesSince(task.startedAt, planningNow)
+      : 0;
+  const actualMinutes = (task.actualMinutes ?? 0) + runningMinutes;
   const minutesLeft = inProgress
-    ? Math.max(0, task.end - planningNow)
+    ? Math.max(0, task.duration - actualMinutes)
     : Math.max(0, task.start - planningNow);
 
   return (
@@ -37,7 +42,10 @@ export function NextTaskCard({
           </p>
           <p className="mt-1 flex items-center gap-1.5 text-[11px] text-white/50">
             {task.fixed && <Lock className="size-3" />}
-            所要{task.duration}分・あと{minutesLeft}分
+            所要{task.duration}分・
+            {inProgress
+              ? `実績${actualMinutes}分・残り目安${minutesLeft}分`
+              : `あと${minutesLeft}分`}
           </p>
         </div>
         <span className="flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-mint px-4 text-[13px] font-bold text-white">

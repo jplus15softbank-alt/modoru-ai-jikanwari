@@ -15,12 +15,16 @@ import { RescheduleSheet } from '@/components/planner/RescheduleSheet';
 import { WeeklyBoxSheet } from '@/components/planner/WeeklyBoxSheet';
 import { RoutineSheet } from '@/components/planner/RoutineSheet';
 import { EditDurationSheet } from '@/components/planner/EditDurationSheet';
+import {
+  EndDaySheet,
+  type EndDayDestination,
+} from '@/components/planner/EndDaySheet';
 import { deriveDayStatus } from '@/lib/planner-status';
 import { toTime, fromTime } from '@/lib/planner-utils';
 import {
   DEFAULT_SETTINGS,
   addReplanReasons,
-  appliesToday,
+  appliesOnDate,
   buildSchedule,
   cloneTasks,
   currentWeekKey,
@@ -32,10 +36,12 @@ import {
   timingFromLine,
   todayKey,
   normalizeSavedItem,
+  nextPlanKey,
   priorityFromLine,
   toPlanningMinutes,
 } from '@/lib/planner-schedule';
 import type {
+  DurationEstimate,
   Priority,
   PlannerPayload,
   PlannerSettings,
@@ -48,6 +54,7 @@ import type {
 
 export default function Home() {
   const planDateRef = useRef(todayKey());
+  const followingTodayRef = useRef(true);
   const settingsRef = useRef(DEFAULT_SETTINGS);
   const viewBeforeSettingsRef =
     useRef<Extract<PlannerView, 'today' | 'tasks' | 'plan'>>('today');
@@ -55,11 +62,17 @@ export default function Home() {
   const [priorityChoices, setPriorityChoices] = useState<
     Record<string, Priority>
   >({});
+  const [durationChoices, setDurationChoices] = useState<
+    Record<string, number>
+  >({});
+  const [selectedPlanDate, setSelectedPlanDate] = useState(todayKey());
+  const [quickAddDate, setQuickAddDate] = useState(todayKey());
   const [tasks, setTasks] = useState<Task[]>([]);
   const [carryoverTasks, setCarryoverTasks] = useState<Task[]>([]);
   const [isPlanLoaded, setIsPlanLoaded] = useState(false);
   const [savedItems, setSavedItems] = useState<SavedItem[]>([]);
   const [weeklyTasks, setWeeklyTasks] = useState<WeeklyTask[]>([]);
+  const [estimates, setEstimates] = useState<DurationEstimate[]>([]);
   const [settings, setSettings] = useState<PlannerSettings>(DEFAULT_SETTINGS);
   const [view, setView] = useState<PlannerView>('today');
   const [minutesNow, setMinutesNow] = useState(() => {
@@ -70,6 +83,11 @@ export default function Home() {
   const [isReplanOpen, setIsReplanOpen] = useState(false);
   const [isRoutineOpen, setIsRoutineOpen] = useState(false);
   const [isWeeklyOpen, setIsWeeklyOpen] = useState(false);
+  const [isEndDayOpen, setIsEndDayOpen] = useState(false);
+  const [endDayDestinations, setEndDayDestinations] = useState<
+    Record<number, EndDayDestination>
+  >({});
+  const [isOrganizingDay, setIsOrganizingDay] = useState(false);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
   const [editDuration, setEditDuration] = useState('45');
   const [selectedReason, setSelectedReason] = useState<string | null>(null);
@@ -94,10 +112,18 @@ export default function Home() {
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [settingsSaveMessage, setSettingsSaveMessage] = useState('');
 
-  async function loadPlanner({ restorePlan = true } = {}) {
+  async function loadPlanner({
+    restorePlan = true,
+    date = planDateRef.current,
+    alignToCurrent = false,
+  }: {
+    restorePlan?: boolean;
+    date?: string;
+    alignToCurrent?: boolean;
+  } = {}) {
     try {
       const response = await fetch(
-        `/api/planner?date=${encodeURIComponent(planDateRef.current)}&previousDate=${encodeURIComponent(previousPlanKey(planDateRef.current))}&weekKey=${encodeURIComponent(currentWeekKey())}`,
+        `/api/planner?date=${encodeURIComponent(date)}&previousDate=${encodeURIComponent(previousPlanKey(date))}&weekKey=${encodeURIComponent(currentWeekKey())}`,
         { cache: 'no-store' },
       );
       if (!response.ok) return;
@@ -118,6 +144,7 @@ export default function Home() {
         ),
       );
       setWeeklyTasks(data.weekly_tasks ?? []);
+      setEstimates(data.estimates ?? []);
       const nextSettings = {
         dayStart: data.settings.day_start,
         dayEnd: data.settings.day_end,
@@ -128,9 +155,11 @@ export default function Home() {
       setSettingsEnd(toTime(nextSettings.dayEnd));
       if (restorePlan) {
         const resolvedPlanDate = planDateKey(nextSettings);
-        if (resolvedPlanDate !== planDateRef.current) {
+        if (alignToCurrent && resolvedPlanDate !== date) {
           planDateRef.current = resolvedPlanDate;
-          await loadPlanner();
+          setSelectedPlanDate(resolvedPlanDate);
+          setQuickAddDate(resolvedPlanDate);
+          await loadPlanner({ date: resolvedPlanDate });
           return;
         }
         const restoredTasks = data.daily_plan
@@ -147,16 +176,21 @@ export default function Home() {
               (task) => task.status === 'todo' || task.tomorrow,
             )
           : [];
+        planDateRef.current = date;
+        setSelectedPlanDate(date);
+        setQuickAddDate(date);
         setTasks(validTasks);
         setCarryoverTasks(
-          validTasks.length === 0 ? unfinishedPreviousTasks : [],
+          validTasks.length === 0 && date === resolvedPlanDate
+            ? unfinishedPreviousTasks
+            : [],
         );
         setInput(data.daily_plan?.input_text ?? '');
         setUndoSnapshot(null);
         setNotice(
           validTasks.length > 0
-            ? '保存していた今日の時間割を復元しました'
-            : '今日やることを書いて、時間割をつくりましょう',
+            ? '保存していた時間割を復元しました'
+            : 'やることを書いて、時間割をつくりましょう',
         );
       }
     } catch {
@@ -199,13 +233,18 @@ export default function Home() {
       const date = new Date();
       setMinutesNow(date.getHours() * 60 + date.getMinutes());
       const nextPlanDate = planDateKey(settingsRef.current);
-      if (nextPlanDate !== planDateRef.current) {
+      if (followingTodayRef.current && nextPlanDate !== planDateRef.current) {
         planDateRef.current = nextPlanDate;
+        setSelectedPlanDate(nextPlanDate);
+        setQuickAddDate(nextPlanDate);
         setIsPlanLoaded(false);
-        void loadPlanner();
+        void loadPlanner({ date: nextPlanDate });
       }
     };
-    const initialLoad = window.setTimeout(() => void loadPlanner(), 0);
+    const initialLoad = window.setTimeout(
+      () => void loadPlanner({ alignToCurrent: true }),
+      0,
+    );
     const timer = window.setInterval(update, 60_000);
     return () => {
       window.clearTimeout(initialLoad);
@@ -228,9 +267,13 @@ export default function Home() {
       ),
     [remaining, planningNow],
   );
+  const runningTask = useMemo(
+    () => tasks.find((task) => task.status === 'todo' && task.isRunning),
+    [tasks],
+  );
   const activeTask = useMemo(
-    () => currentTask ?? remaining[0],
-    [currentTask, remaining],
+    () => runningTask ?? currentTask ?? remaining[0],
+    [runningTask, currentTask, remaining],
   );
   const draftTasks = useMemo(
     () =>
@@ -241,6 +284,22 @@ export default function Home() {
         .map((line, index) => {
           const title = taskTitleFromLine(line, index);
           const timing = timingFromLine(line, settings);
+          const estimate = estimates.find((item) => item.title === title);
+          const inferredDuration = parseTasks(line, 0, settings)[0]
+            ?.originalDuration;
+          const suggestedDuration = estimate
+            ? Math.max(
+                5,
+                Math.round(estimate.total_actual / estimate.sample_count / 5) *
+                  5,
+              )
+            : undefined;
+          const shouldSuggest = Boolean(
+            suggestedDuration &&
+            inferredDuration &&
+            Math.abs(suggestedDuration - inferredDuration) >= 10 &&
+            !/(?:~|〜|～|ー|–|—|-)/.test(line),
+          );
           return {
             index,
             title,
@@ -253,9 +312,17 @@ export default function Home() {
                     timing.windowEnd !== undefined
                   ? `柔軟 ${toTime(timing.windowStart)}〜${toTime(timing.windowEnd)}`
                   : 'おまかせ',
+            ...(shouldSuggest && suggestedDuration
+              ? {
+                  suggestedDuration,
+                  estimateLabel: `実績から${suggestedDuration}分を提案`,
+                  suggestionApplied:
+                    durationChoices[title] === suggestedDuration,
+                }
+              : {}),
           };
         }),
-    [input, priorityChoices, settings],
+    [input, priorityChoices, durationChoices, settings, estimates],
   );
   const completed = tasks.filter((task) => task.status === 'done').length;
   const skipped = tasks.filter((task) => task.status === 'skipped').length;
@@ -286,6 +353,54 @@ export default function Home() {
       deriveDayStatus(tasks, activeTask, planningNow, new Date().getHours()),
     [tasks, activeTask, planningNow],
   );
+
+  async function selectPlanDate(date: string, followToday = false) {
+    followingTodayRef.current = followToday;
+    setQuickAddDate(date);
+    if (date === planDateRef.current) {
+      setSelectedPlanDate(date);
+      return;
+    }
+    planDateRef.current = date;
+    setSelectedPlanDate(date);
+    setIsPlanLoaded(false);
+    setTasks([]);
+    setInput('');
+    setPriorityChoices({});
+    setDurationChoices({});
+    await loadPlanner({ date });
+  }
+
+  function openQuickAddForDate(date = selectedPlanDate) {
+    setQuickAddDate(date);
+    setIsQuickAddOpen(true);
+    if (date !== planDateRef.current) void selectPlanDate(date);
+  }
+
+  function applyDurationSuggestion(title: string, duration: number) {
+    setDurationChoices((current) => ({ ...current, [title]: duration }));
+    setNotice(`「${title}」は実績をもとに${duration}分で組みます`);
+  }
+
+  function actualMinutesFor(task: Task, now = Date.now()) {
+    const running =
+      task.isRunning && task.startedAt
+        ? Math.max(
+            0,
+            Math.floor((now - new Date(task.startedAt).getTime()) / 60_000),
+          )
+        : 0;
+    return (task.actualMinutes ?? 0) + running;
+  }
+
+  function pauseTaskValue(task: Task, now = Date.now()): Task {
+    return {
+      ...task,
+      actualMinutes: actualMinutesFor(task, now),
+      isRunning: false,
+      startedAt: undefined,
+    };
+  }
 
   function remember(label: string) {
     setUndoSnapshot(cloneTasks(tasks));
@@ -374,7 +489,11 @@ export default function Home() {
         );
       });
   }
-  function moveWeeklyTaskToToday(item: WeeklyTask) {
+  async function moveWeeklyTaskToToday(item: WeeklyTask) {
+    const currentDate = planDateKey(settings);
+    if (planDateRef.current !== currentDate) {
+      await selectPlanDate(currentDate, true);
+    }
     const line = `${item.title} ${item.duration}分`;
     setInput((current) => [current.trim(), line].filter(Boolean).join('\n'));
     setPriorityChoices((current) => ({
@@ -384,7 +503,7 @@ export default function Home() {
     deleteWeeklyTask(item, true);
     setNotice(`「${item.title}」を今日やることに移しました`);
     setIsWeeklyOpen(false);
-    setIsQuickAddOpen(true);
+    openQuickAddForDate(currentDate);
   }
   function saveWeeklyTask() {
     const title = weeklyTitle.trim();
@@ -405,14 +524,54 @@ export default function Home() {
       .catch(() => setNotice('今週箱に保存できませんでした'));
   }
   function openNow() {
+    if (activeTask && !activeTask.isRunning) {
+      startTask(activeTask);
+      return;
+    }
     setView('now');
   }
   function returnToSchedule() {
+    const currentDate = planDateKey(settings);
+    followingTodayRef.current = true;
+    if (planDateRef.current !== currentDate) {
+      void selectPlanDate(currentDate, true);
+    }
     setView('today');
+  }
+  function startTask(task: Task) {
+    if (selectedPlanDate !== planDateKey(settings)) return;
+    remember(`「${task.title}」の開始を取り消せます`);
+    const now = Date.now();
+    const next = tasks.map((item) => {
+      if (item.id === task.id) {
+        return {
+          ...item,
+          actualMinutes: item.actualMinutes ?? 0,
+          startedAt: new Date(now).toISOString(),
+          isRunning: true,
+        };
+      }
+      return item.isRunning ? pauseTaskValue(item, now) : item;
+    });
+    setTasks(next);
+    saveTodayPlan(next);
+    setView('now');
+    setNotice(`「${task.title}」を今から始めました`);
+  }
+  function pauseCurrent() {
+    if (!activeTask) return;
+    remember(`「${activeTask.title}」の一時停止を取り消せます`);
+    const now = Date.now();
+    const next = tasks.map((task) =>
+      task.id === activeTask.id ? pauseTaskValue(task, now) : task,
+    );
+    setTasks(next);
+    saveTodayPlan(next);
+    setNotice('一時停止しました。続きはいつでも再開できます');
   }
   function generatePlan() {
     const routines = savedItems
-      .filter(appliesToday)
+      .filter((item) => appliesOnDate(item, selectedPlanDate))
       .filter((item) => !input.includes(item.title));
     const combined = [input.trim(), ...routines.map(savedLine)]
       .filter(Boolean)
@@ -420,7 +579,21 @@ export default function Home() {
     const overrides = Object.fromEntries(
       draftTasks.map((draft) => [draft.index, draft.priority]),
     ) as Record<number, Priority>;
-    const next = parseTasks(combined, planningNow, settings, overrides);
+    const durationOverrides = Object.fromEntries(
+      draftTasks.flatMap((draft) =>
+        durationChoices[draft.title]
+          ? [[draft.index, durationChoices[draft.title]]]
+          : [],
+      ),
+    ) as Record<number, number>;
+    const isCurrentDate = selectedPlanDate === planDateKey(settings);
+    const next = parseTasks(
+      combined,
+      isCurrentDate ? planningNow : 0,
+      settings,
+      overrides,
+      durationOverrides,
+    );
     if (!next.length) return;
     const completedPastPlans = next.filter(
       (task) => task.status === 'done',
@@ -428,7 +601,7 @@ export default function Home() {
     setTasks(next);
     saveTodayPlan(next, input.trim());
     setIsQuickAddOpen(false);
-    returnToSchedule();
+    setView(isCurrentDate ? 'today' : 'plan');
     setUndoSnapshot(null);
     setNotice(
       completedPastPlans > 0
@@ -448,12 +621,39 @@ export default function Home() {
   function completeCurrent() {
     if (!activeTask) return;
     remember(`「${activeTask.title}」の完了を取り消せます`);
-    const next = tasks.map((task) =>
-      task.id === activeTask.id ? { ...task, status: 'done' as const } : task,
+    const now = Date.now();
+    const actual = Math.max(1, actualMinutesFor(activeTask, now));
+    const updated = tasks.map((task) =>
+      task.id === activeTask.id
+        ? {
+            ...pauseTaskValue(task, now),
+            actualMinutes: actual,
+            status: 'done' as const,
+            completedAt: new Date(now).toISOString(),
+          }
+        : task,
+    );
+    const next = buildSchedule(
+      updated,
+      planningNow,
+      undefined,
+      settings.dayStart,
+      settings.dayEnd,
     );
     setTasks(next);
     saveTodayPlan(next);
-    setNotice('完了、おつかれさま。間違いなら下のボタンで戻せます');
+    setNotice(
+      Math.abs(actual - activeTask.originalDuration) >= 10
+        ? `完了。実績${actual}分を記録し、次回の時間提案に使います`
+        : `完了。実績${actual}分を記録しました`,
+    );
+    void postPlanner({
+      action: 'record_actual',
+      date: planDateRef.current,
+      title: activeTask.title,
+      planned: activeTask.originalDuration,
+      actual,
+    }).catch(() => undefined);
   }
   function extendCurrent() {
     if (!activeTask) return;
@@ -481,10 +681,14 @@ export default function Home() {
   function skipCurrent() {
     if (!activeTask) return;
     remember(`「${activeTask.title}」のスキップを取り消せます`);
+    const now = Date.now();
     const next = buildSchedule(
       tasks.map((task) =>
         task.id === activeTask.id
-          ? { ...task, status: 'skipped' as const }
+          ? {
+              ...pauseTaskValue(task, now),
+              status: 'skipped' as const,
+            }
           : task,
       ),
       planningNow,
@@ -495,6 +699,108 @@ export default function Home() {
     setTasks(next);
     saveTodayPlan(next);
     setNotice('スキップしました。間違いなら下のボタンで戻せます');
+  }
+  function openEndDay() {
+    const unfinished = tasks.filter((task) => task.status === 'todo');
+    setEndDayDestinations(
+      Object.fromEntries(unfinished.map((task) => [task.id, 'tomorrow'])),
+    );
+    setIsEndDayOpen(true);
+  }
+  async function organizeEndOfDay() {
+    const unfinished = tasks.filter((task) => task.status === 'todo');
+    if (unfinished.length === 0) return;
+    setIsOrganizingDay(true);
+    try {
+      const tomorrowDate = nextPlanKey(planDateRef.current);
+      const response = await fetch(
+        `/api/planner?date=${encodeURIComponent(tomorrowDate)}&previousDate=${encodeURIComponent(planDateRef.current)}&weekKey=${encodeURIComponent(currentWeekKey())}`,
+        { cache: 'no-store' },
+      );
+      if (!response.ok) throw new Error('load failed');
+      const tomorrowData = (await response.json()) as PlannerPayload;
+      const storedTomorrowTasks = tomorrowData.daily_plan
+        ? (JSON.parse(tomorrowData.daily_plan.tasks_json) as unknown)
+        : [];
+      const existingTomorrowTasks = Array.isArray(storedTomorrowTasks)
+        ? (storedTomorrowTasks as Task[])
+        : [];
+      const movedTomorrow = unfinished
+        .filter(
+          (task) => (endDayDestinations[task.id] ?? 'tomorrow') === 'tomorrow',
+        )
+        .map((task, index) => ({
+          ...task,
+          id: Date.now() + index,
+          status: 'todo' as const,
+          tomorrow: false,
+          shortened: false,
+          changeReason: '前日の未完了から移動',
+          actualMinutes: 0,
+          startedAt: undefined,
+          isRunning: false,
+          completedAt: undefined,
+          start: task.fixedStart ?? 0,
+          end: (task.fixedStart ?? 0) + task.originalDuration,
+        }));
+      const nextTasks = buildSchedule(
+        [...existingTomorrowTasks, ...movedTomorrow],
+        0,
+        undefined,
+        settings.dayStart,
+        settings.dayEnd,
+      );
+      const currentTasks = tasks
+        .filter((task) => task.status !== 'todo')
+        .map((task) => (task.isRunning ? pauseTaskValue(task) : task));
+      const currentInput = '';
+      const movedLines = movedTomorrow
+        .map((task) => `${task.title} ${task.originalDuration}分`)
+        .join('\n');
+      const nextInput = [
+        tomorrowData.daily_plan?.input_text?.trim(),
+        movedLines,
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const weeklyMoves = unfinished
+        .filter((task) => endDayDestinations[task.id] === 'week')
+        .map((task) => ({
+          weekKey: currentWeekKey(),
+          title: task.title,
+          duration: task.originalDuration,
+          priority: task.priority,
+        }));
+      const saveResponse = await fetch('/api/planner', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'organize_day',
+          date: planDateRef.current,
+          currentDate: planDateRef.current,
+          nextDate: tomorrowDate,
+          currentTasks,
+          currentInput,
+          nextTasks,
+          nextInput,
+          weeklyMoves,
+          weekKey: currentWeekKey(),
+        }),
+      });
+      if (!saveResponse.ok) throw new Error('save failed');
+      setTasks(currentTasks);
+      setInput(currentInput);
+      setIsEndDayOpen(false);
+      setUndoSnapshot(null);
+      setNotice(
+        `未完了${unfinished.length}件を、明日${movedTomorrow.length}件・今週${weeklyMoves.length}件に整理しました`,
+      );
+      await loadPlanner({ restorePlan: false });
+    } catch {
+      setNotice('未完了を整理できませんでした。予定は変更していません');
+    } finally {
+      setIsOrganizingDay(false);
+    }
   }
   function applyReplan() {
     remember('時間割の組み直しを取り消せます');
@@ -646,6 +952,15 @@ export default function Home() {
   function changeMainView(
     nextView: Extract<PlannerView, 'today' | 'tasks' | 'plan' | 'settings'>,
   ) {
+    if (nextView === 'today' || nextView === 'tasks') {
+      const currentDate = planDateKey(settings);
+      followingTodayRef.current = true;
+      if (planDateRef.current !== currentDate) {
+        void selectPlanDate(currentDate, true);
+      }
+    } else if (nextView === 'plan') {
+      followingTodayRef.current = selectedPlanDate === planDateKey(settings);
+    }
     if (nextView === 'settings' && view !== 'settings') {
       if (view === 'today' || view === 'tasks' || view === 'plan') {
         viewBeforeSettingsRef.current = view;
@@ -703,7 +1018,9 @@ export default function Home() {
           onEdit={openEdit}
           onFavorite={toggleFavorite}
           onOpenReschedule={() => setIsReplanOpen(true)}
-          onOpenQuickAdd={() => setIsQuickAddOpen(true)}
+          onOpenQuickAdd={() => openQuickAddForDate(planDateKey(settings))}
+          onStart={startTask}
+          onEndDay={openEndDay}
         />
       )}
 
@@ -714,7 +1031,8 @@ export default function Home() {
           weeklyCount={weeklyTasks.length}
           onEdit={openEdit}
           onFavorite={toggleFavorite}
-          onOpenQuickAdd={() => setIsQuickAddOpen(true)}
+          onOpenQuickAdd={() => openQuickAddForDate(planDateKey(settings))}
+          onStart={startTask}
           onOpenWeekly={() => setIsWeeklyOpen(true)}
           onOpenRoutine={() => setIsRoutineOpen(true)}
         />
@@ -723,12 +1041,19 @@ export default function Home() {
       {view === 'plan' && (
         <PlanScreen
           tasks={tasks}
-          activeTaskId={activeTask?.id}
+          selectedDate={selectedPlanDate}
+          activeTaskId={runningTask?.id}
           favoriteTitles={favoriteTitles}
           onEdit={openEdit}
           onFavorite={toggleFavorite}
           onOpenNow={openNow}
-          onOpenQuickAdd={() => setIsQuickAddOpen(true)}
+          onOpenQuickAdd={() => openQuickAddForDate(selectedPlanDate)}
+          onDateChange={(date) =>
+            void selectPlanDate(date, date === planDateKey(settings))
+          }
+          onStart={
+            selectedPlanDate === planDateKey(settings) ? startTask : undefined
+          }
         />
       )}
 
@@ -764,6 +1089,8 @@ export default function Home() {
           onBack={returnToSchedule}
           onComplete={completeCurrent}
           onExtend={extendCurrent}
+          onPause={pauseCurrent}
+          onStart={() => activeTask && startTask(activeTask)}
           onSkip={skipCurrent}
           onOpenReschedule={() => setIsReplanOpen(true)}
         />
@@ -773,7 +1100,11 @@ export default function Home() {
         <BottomNavigation
           active={view}
           onChange={changeMainView}
-          onQuickAdd={() => setIsQuickAddOpen(true)}
+          onQuickAdd={() =>
+            openQuickAddForDate(
+              view === 'plan' ? selectedPlanDate : planDateKey(settings),
+            )
+          }
         />
       )}
 
@@ -799,12 +1130,17 @@ export default function Home() {
       <QuickAddSheet
         open={isQuickAddOpen}
         onOpenChange={setIsQuickAddOpen}
+        selectedDate={quickAddDate}
+        onDateChange={(date) =>
+          void selectPlanDate(date, date === planDateKey(settings))
+        }
         input={input}
         onInputChange={setInput}
         draftTasks={draftTasks}
         onPriorityChange={(title, priority) =>
           setPriorityChoices((current) => ({ ...current, [title]: priority }))
         }
+        onApplyDurationSuggestion={applyDurationSuggestion}
         quickItems={quickItems}
         onAppendSaved={appendSaved}
         onDeleteSaved={deleteSavedItem}
@@ -815,6 +1151,21 @@ export default function Home() {
         onOpenWeekly={() => setIsWeeklyOpen(true)}
         onOpenRoutine={() => setIsRoutineOpen(true)}
         onGenerate={generatePlan}
+      />
+
+      <EndDaySheet
+        open={isEndDayOpen}
+        onOpenChange={setIsEndDayOpen}
+        tasks={tasks.filter((task) => task.status === 'todo')}
+        destinations={endDayDestinations}
+        onDestinationChange={(taskId, destination) =>
+          setEndDayDestinations((current) => ({
+            ...current,
+            [taskId]: destination,
+          }))
+        }
+        onApply={() => void organizeEndOfDay()}
+        saving={isOrganizingDay}
       />
 
       <RescheduleSheet

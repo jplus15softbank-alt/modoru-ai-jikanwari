@@ -18,6 +18,18 @@ export type Task = {
   shortened?: boolean;
   tomorrow?: boolean;
   changeReason?: string;
+  actualMinutes?: number;
+  startedAt?: string;
+  isRunning?: boolean;
+  completedAt?: string;
+};
+export type DurationEstimate = {
+  title: string;
+  sample_count: number;
+  total_planned: number;
+  total_actual: number;
+  last_actual: number;
+  updated_at: string;
 };
 export type WeeklyTask = {
   id: number;
@@ -65,6 +77,7 @@ export type PlannerPayload = {
     updated_at: string;
   } | null;
   weekly_tasks: WeeklyTask[];
+  estimates: DurationEstimate[];
 };
 
 export type PlannerView = 'today' | 'tasks' | 'plan' | 'settings' | 'now';

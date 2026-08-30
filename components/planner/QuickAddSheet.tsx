@@ -21,21 +21,28 @@ import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import { savedLine } from '@/lib/planner-schedule';
 import type { Priority, SavedItem } from '@/lib/planner-types';
+import { DateStrip } from './DateStrip';
 
 type DraftTask = {
   index: number;
   title: string;
   priority: Priority;
   timingLabel: string;
+  suggestedDuration?: number;
+  estimateLabel?: string;
+  suggestionApplied?: boolean;
 };
 
 export function QuickAddSheet({
   open,
   onOpenChange,
+  selectedDate,
+  onDateChange,
   input,
   onInputChange,
   draftTasks,
   onPriorityChange,
+  onApplyDurationSuggestion,
   quickItems,
   onAppendSaved,
   onDeleteSaved,
@@ -49,10 +56,13 @@ export function QuickAddSheet({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  selectedDate: string;
+  onDateChange: (date: string) => void;
   input: string;
   onInputChange: (value: string) => void;
   draftTasks: DraftTask[];
   onPriorityChange: (title: string, priority: Priority) => void;
+  onApplyDurationSuggestion: (title: string, duration: number) => void;
   quickItems: SavedItem[];
   onAppendSaved: (item: SavedItem) => void;
   onDeleteSaved: (item: SavedItem) => void;
@@ -76,10 +86,18 @@ export function QuickAddSheet({
             何をする？
           </SheetTitle>
           <SheetDescription className="text-[12px] text-text-muted">
-            自然な言葉でOK。「明日18時からジム 1時間」のように書けます。
+            日付を選び、「ジム 18:00〜19:00」のように書けます。
           </SheetDescription>
         </SheetHeader>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-4">
+          <div className="mt-3">
+            <p className="mb-2 text-[10px] font-bold text-ink/42">追加する日</p>
+            <DateStrip
+              selectedDate={selectedDate}
+              onChange={onDateChange}
+              compact
+            />
+          </div>
           <Textarea
             id="quick-add-input"
             value={input}
@@ -143,6 +161,28 @@ export function QuickAddSheet({
                       >
                         {draft.timingLabel}
                       </span>
+                      {draft.estimateLabel && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            draft.suggestedDuration &&
+                            onApplyDurationSuggestion(
+                              draft.title,
+                              draft.suggestedDuration,
+                            )
+                          }
+                          className={cn(
+                            'mt-1 rounded-full px-2 py-1 text-left text-[9px] font-bold transition',
+                            draft.suggestionApplied
+                              ? 'bg-mint-soft text-mint-dark'
+                              : 'bg-sun/20 text-ink/58 hover:bg-sun/35',
+                          )}
+                        >
+                          {draft.suggestionApplied
+                            ? `提案の${draft.suggestedDuration}分を使用中`
+                            : draft.estimateLabel}
+                        </button>
+                      )}
                     </span>
                     <div
                       className="flex shrink-0 rounded-lg bg-paper p-0.5"

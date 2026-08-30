@@ -13,3 +13,25 @@ export function dateLabel() {
     weekday: 'long',
   }).format(new Date());
 }
+
+export function dateFromKey(key: string) {
+  const [year, month, day] = key.split('-').map(Number);
+  return new Date(year, month - 1, day);
+}
+
+export function dateLabelFromKey(key: string, includeYear = false) {
+  return new Intl.DateTimeFormat('ja-JP', {
+    ...(includeYear ? { year: 'numeric' as const } : {}),
+    month: 'long',
+    day: 'numeric',
+    weekday: 'short',
+  }).format(dateFromKey(key));
+}
+
+export function elapsedMinutesSince(startedAt: string, planningNow: number) {
+  const started = new Date(startedAt);
+  let startedMinutes = started.getHours() * 60 + started.getMinutes();
+  while (planningNow - startedMinutes > 1440) startedMinutes += 1440;
+  while (startedMinutes > planningNow) startedMinutes -= 1440;
+  return Math.max(0, planningNow - startedMinutes);
+}

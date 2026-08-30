@@ -22,6 +22,13 @@
       "when": 1788099527133,
       "tag": "0002_weekly_tasks",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1788134400000,
+      "tag": "0003_planner_estimates",
+      "breakpoints": true
     }
   ]
 }

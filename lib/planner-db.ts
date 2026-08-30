@@ -35,6 +35,15 @@ export type WeeklyTaskRow = {
   created_at: string;
 };
 
+export type DurationEstimateRow = {
+  title: string;
+  sample_count: number;
+  total_planned: number;
+  total_actual: number;
+  last_actual: number;
+  updated_at: string;
+};
+
 export function getPlannerDb() {
   return (env as unknown as { DB: D1Database }).DB;
 }
@@ -72,6 +81,17 @@ export async function ensurePlannerSchema(db: D1Database) {
       priority TEXT NOT NULL DEFAULT 'medium',
       created_at TEXT NOT NULL DEFAULT ''
     )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS planner_estimates (
+      title TEXT PRIMARY KEY,
+      sample_count INTEGER NOT NULL DEFAULT 0,
+      total_planned INTEGER NOT NULL DEFAULT 0,
+      total_actual INTEGER NOT NULL DEFAULT 0,
+      last_actual INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT ''
+    )`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_planner_estimates_updated_at
+      ON planner_estimates (updated_at)`),
+    db.prepare('PRAGMA optimize'),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_weekly_tasks_week_key
       ON weekly_tasks (week_key)`),
     db.prepare(

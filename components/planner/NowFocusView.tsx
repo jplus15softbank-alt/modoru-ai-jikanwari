@@ -5,11 +5,13 @@ import {
   Check,
   Clock,
   FastForward,
+  Pause,
+  Play,
   RotateCcw,
   Undo2,
 } from 'lucide-react';
 import { Progress } from '@/components/ui/progress';
-import { toTime } from '@/lib/planner-utils';
+import { elapsedMinutesSince, toTime } from '@/lib/planner-utils';
 import type { Task } from '@/lib/planner-types';
 
 export function NowFocusView({
@@ -23,6 +25,8 @@ export function NowFocusView({
   onBack,
   onComplete,
   onExtend,
+  onPause,
+  onStart,
   onSkip,
   onOpenReschedule,
 }: {
@@ -36,9 +40,16 @@ export function NowFocusView({
   onBack: () => void;
   onComplete: () => void;
   onExtend: () => void;
+  onPause: () => void;
+  onStart: () => void;
   onSkip: () => void;
   onOpenReschedule: () => void;
 }) {
+  const runningMinutes =
+    activeTask?.isRunning && activeTask.startedAt
+      ? elapsedMinutesSince(activeTask.startedAt, planningNow)
+      : 0;
+  const actualMinutes = (activeTask?.actualMinutes ?? 0) + runningMinutes;
   return (
     <section className="mx-auto flex min-h-[calc(100vh-56px)] max-w-[980px] items-center px-4 py-8 sm:px-6 lg:px-8">
       <div className="grid w-full gap-5 lg:grid-cols-[1fr_0.72fr]">
@@ -79,9 +90,9 @@ export function NowFocusView({
                   </div>
                   <div className="grid size-20 shrink-0 place-items-center rounded-full border border-white/15 bg-white/8 text-center">
                     <span className="font-mono text-lg font-bold">
-                      {activeTask.duration}
+                      {actualMinutes}
                       <small className="block text-[9px] font-normal text-white/40">
-                        MIN
+                        実績 MIN
                       </small>
                     </span>
                   </div>
@@ -91,11 +102,7 @@ export function NowFocusView({
                     82,
                     Math.max(
                       14,
-                      Math.round(
-                        ((planningNow - activeTask.start) /
-                          activeTask.duration) *
-                          100,
-                      ),
+                      Math.round((actualMinutes / activeTask.duration) * 100),
                     ),
                   )}
                   className="mt-8 [&_[data-slot=progress-track]]:h-1.5 [&_[data-slot=progress-track]]:bg-white/10 [&_[data-slot=progress-indicator]]:bg-coral"
@@ -108,6 +115,21 @@ export function NowFocusView({
                     <Check className="size-4" /> 完了
                   </button>
                   <div className="flex gap-2.5">
+                    {activeTask.isRunning ? (
+                      <button
+                        onClick={onPause}
+                        className="flex h-12 flex-1 items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-white/7 text-[13px] font-bold text-white transition hover:bg-white/12 sm:flex-none sm:px-5"
+                      >
+                        <Pause className="size-4 fill-current" /> 一時停止
+                      </button>
+                    ) : (
+                      <button
+                        onClick={onStart}
+                        className="flex h-12 flex-1 items-center justify-center gap-1.5 rounded-2xl border border-mint/35 bg-mint/15 text-[13px] font-bold text-white transition hover:bg-mint/25 sm:flex-none sm:px-5"
+                      >
+                        <Play className="size-4 fill-current" /> 再開
+                      </button>
+                    )}
                     <button
                       onClick={onExtend}
                       className="flex h-12 flex-1 items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-white/7 text-[13px] font-bold text-white transition hover:bg-white/12 sm:flex-none sm:px-5"

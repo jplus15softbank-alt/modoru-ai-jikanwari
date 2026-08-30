@@ -34,3 +34,12 @@ export const weeklyTasks = sqliteTable('weekly_tasks', {
   priority: text('priority').notNull().default('medium'),
   createdAt: text('created_at').notNull().default(''),
 });
+
+export const plannerEstimates = sqliteTable('planner_estimates', {
+  title: text('title').primaryKey(),
+  sampleCount: integer('sample_count').notNull().default(0),
+  totalPlanned: integer('total_planned').notNull().default(0),
+  totalActual: integer('total_actual').notNull().default(0),
+  lastActual: integer('last_actual').notNull().default(0),
+  updatedAt: text('updated_at').notNull().default(''),
+});

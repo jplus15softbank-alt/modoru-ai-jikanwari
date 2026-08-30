@@ -4,6 +4,7 @@ import {
   Check,
   Lock,
   Pencil,
+  Play,
   RotateCcw,
   SkipForward,
   Star,
@@ -19,6 +20,7 @@ export function DayTimeline({
   onEdit,
   onFavorite,
   onOpenNow,
+  onStart,
 }: {
   tasks: Task[];
   activeTaskId: number | undefined;
@@ -26,6 +28,7 @@ export function DayTimeline({
   onEdit: (task: Task) => void;
   onFavorite: (task: Task) => void;
   onOpenNow: () => void;
+  onStart?: (task: Task) => void;
 }) {
   return (
     <div className="space-y-0">
@@ -39,6 +42,7 @@ export function DayTimeline({
           onEdit={() => onEdit(task)}
           onFavorite={() => onFavorite(task)}
           onOpenNow={task.id === activeTaskId ? onOpenNow : undefined}
+          onStart={onStart ? () => onStart(task) : undefined}
         />
       ))}
     </div>
@@ -53,6 +57,7 @@ export function TimelineItem({
   onEdit,
   onFavorite,
   onOpenNow,
+  onStart,
 }: {
   task: Task;
   isLast: boolean;
@@ -61,6 +66,7 @@ export function TimelineItem({
   onEdit: () => void;
   onFavorite: () => void;
   onOpenNow?: () => void;
+  onStart?: () => void;
 }) {
   const done = task.status === 'done';
   const skipped = task.status === 'skipped';
@@ -143,11 +149,24 @@ export function TimelineItem({
         <p className="mt-0.5 truncate text-[11px] text-text-muted">
           {toTime(task.start)}〜{toTime(task.end)}・{task.duration}分
           {task.shortened && '・短縮'}
+          {(task.actualMinutes ?? 0) > 0 && `・実績${task.actualMinutes}分`}
           {task.flexible &&
             task.windowStart !== undefined &&
             task.windowEnd !== undefined &&
             `・柔軟 ${toTime(task.windowStart)}〜${toTime(task.windowEnd)}`}
         </p>
+        {task.status === 'todo' && !active && onStart && (
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onStart();
+            }}
+            className="relative z-20 mt-2 flex min-h-8 items-center gap-1.5 rounded-full bg-mint-soft px-3 text-[10px] font-bold text-mint-dark transition hover:bg-mint/20"
+          >
+            <Play className="size-3 fill-current" /> 今から始める
+          </button>
+        )}
         <div className="pointer-events-none absolute right-0 top-1.5 z-20 flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 sm:opacity-100">
           <button
             aria-label="所要時間を編集"
