@@ -179,7 +179,7 @@ const reasons = [
 const weekdays = ['日', '月', '火', '水', '木', '金', '土'];
 
 function toTime(total: number) {
-  const normalized = Math.max(0, Math.min(total, 1439));
+  const normalized = ((total % 1440) + 1440) % 1440;
   return `${String(Math.floor(normalized / 60)).padStart(2, '0')}:${String(normalized % 60).padStart(2, '0')}`;
 }
 function fromTime(value: string) {
@@ -188,6 +188,12 @@ function fromTime(value: string) {
 }
 function roundToFive(total: number) {
   return Math.ceil(total / 5) * 5;
+}
+function toPlanningMinutes(total: number, settings: PlannerSettings) {
+  if (total >= 1440) return total;
+  return settings.dayEnd > 1440 && total < settings.dayStart
+    ? total + 1440
+    : total;
 }
 function cloneTasks(items: Task[]) {
   return items.map((task) => ({ ...task }));
@@ -229,6 +235,20 @@ function buildSchedule(
   dayEnd = DEFAULT_SETTINGS.dayEnd,
 ) {
   let cursor = Math.max(roundToFive(from), dayStart);
+  const inProgressFixed = items.find(
+    (item) =>
+      item.status === 'todo' &&
+      item.fixed &&
+      item.fixedStart !== undefined &&
+      item.fixedStart < from &&
+      item.fixedStart + item.originalDuration > from,
+  );
+  if (inProgressFixed?.fixedStart !== undefined) {
+    cursor = Math.max(
+      cursor,
+      inProgressFixed.fixedStart + inProgressFixed.originalDuration + 10,
+    );
+  }
   const fixedFuture = items
     .filter(
       (item) =>
@@ -260,7 +280,7 @@ function buildSchedule(
     if (
       item.fixed &&
       item.fixedStart !== undefined &&
-      item.fixedStart >= from
+      item.fixedStart + duration > from
     ) {
       const start = item.fixedStart;
       const end = start + duration;
@@ -301,6 +321,7 @@ function parseTasks(
   settings: PlannerSettings,
   priorityOverrides: Record<number, Priority> = {},
 ): Task[] {
+  const planningNow = toPlanningMinutes(now, settings);
   const lines = text
     .split(/\n|、/)
     .map((line) => line.trim())
@@ -330,14 +351,19 @@ function parseTasks(
         ? Number(minutesMatch[1])
         : (rangeDuration ?? 45);
     const priority = priorityOverrides[index] ?? priorityFromLine(line);
-    const fixedStart =
+    const rawFixedStart =
       rangeStart ??
       (timeMatch
         ? Number(timeMatch[1]) * 60 + Number(timeMatch[2])
         : undefined);
+    const fixedStart =
+      rawFixedStart === undefined
+        ? undefined
+        : toPlanningMinutes(rawFixedStart, settings);
     const fixed = /固定/.test(line) || fixedStart !== undefined;
     const title = taskTitleFromLine(line, index);
-    const alreadyCompleted = fixedStart !== undefined && fixedStart < now;
+    const alreadyCompleted =
+      fixedStart !== undefined && fixedStart + duration <= planningNow;
     const start = fixedStart ?? 0;
     return {
       id: Date.now() + index,
@@ -354,7 +380,7 @@ function parseTasks(
   });
   return buildSchedule(
     parsed,
-    now,
+    planningNow,
     undefined,
     settings.dayStart,
     settings.dayEnd,
@@ -400,7 +426,7 @@ function TaskCard({
   return (
     <article
       className={cn(
-        'group relative grid grid-cols-[62px_1fr_auto] items-center gap-3 rounded-2xl border border-ink/8 bg-white px-3.5 py-3.5 transition-all sm:grid-cols-[74px_1fr_auto] sm:px-4',
+        'group relative grid min-w-0 max-w-full grid-cols-[56px_minmax(0,1fr)_auto] items-center gap-2 overflow-hidden rounded-2xl border border-ink/8 bg-white px-3 py-3.5 transition-all sm:grid-cols-[74px_minmax(0,1fr)_auto] sm:gap-3 sm:px-4',
         active &&
           'border-coral/35 bg-coral-soft shadow-[0_12px_34px_rgba(238,111,87,0.12)]',
         task.status !== 'todo' && 'opacity-55',
@@ -572,12 +598,13 @@ export default function Home() {
   const remaining = tasks.filter(
     (task) => task.status === 'todo' && !task.tomorrow,
   );
+  const planningNow = toPlanningMinutes(minutesNow, settings);
   const activeTask = useMemo(
     () =>
       remaining.find(
-        (task) => minutesNow >= task.start && minutesNow < task.end,
+        (task) => planningNow >= task.start && planningNow < task.end,
       ) ?? remaining[0],
-    [remaining, minutesNow],
+    [remaining, planningNow],
   );
   const draftTasks = useMemo(
     () =>
@@ -634,7 +661,7 @@ export default function Home() {
     const overrides = Object.fromEntries(
       draftTasks.map((draft) => [draft.index, draft.priority]),
     ) as Record<number, Priority>;
-    const next = parseTasks(combined, minutesNow, settings, overrides);
+    const next = parseTasks(combined, planningNow, settings, overrides);
     if (!next.length) return;
     const completedPastPlans = next.filter(
       (task) => task.status === 'done',
@@ -682,7 +709,7 @@ export default function Home() {
               }
             : task,
         ),
-        minutesNow,
+        planningNow,
         undefined,
         settings.dayStart,
         settings.dayEnd,
@@ -700,7 +727,7 @@ export default function Home() {
             ? { ...task, status: 'skipped' as TaskStatus }
             : task,
         ),
-        minutesNow,
+        planningNow,
         undefined,
         settings.dayStart,
         settings.dayEnd,
@@ -713,7 +740,7 @@ export default function Home() {
     setTasks((current) =>
       buildSchedule(
         current,
-        minutesNow,
+        planningNow,
         selectedReason ?? undefined,
         settings.dayStart,
         settings.dayEnd,
@@ -747,7 +774,7 @@ export default function Home() {
               }
             : task,
         ),
-        minutesNow,
+        planningNow,
         undefined,
         settings.dayStart,
         settings.dayEnd,
@@ -815,7 +842,8 @@ export default function Home() {
   }
   async function saveSettings() {
     const dayStart = fromTime(settingsStart);
-    const dayEnd = fromTime(settingsEnd);
+    const rawDayEnd = fromTime(settingsEnd);
+    const dayEnd = rawDayEnd <= dayStart ? rawDayEnd + 1440 : rawDayEnd;
     if (dayEnd < dayStart + 30) {
       setSettingsSaveMessage(
         '終了時刻は、開始時刻より30分以上あとにしてください',
@@ -828,7 +856,7 @@ export default function Home() {
       await postPlanner({ action: 'save_settings', dayStart, dayEnd });
       setSettings({ dayStart, dayEnd });
       setSettingsSaveMessage(
-        `保存しました：${toTime(dayStart)}〜${toTime(dayEnd)}`,
+        `保存しました：${toTime(dayStart)}〜${toTime(dayEnd)}${dayEnd > 1440 ? '（翌日）' : ''}`,
       );
       setNotice(
         `一日の活動時間を${toTime(dayStart)}〜${toTime(dayEnd)}に保存しました`,
@@ -1085,7 +1113,7 @@ export default function Home() {
               ))}
             </div>
           </section>
-          <section className="rounded-[28px] border border-ink/8 bg-[#f7f4ed]/88 p-3 shadow-[0_24px_80px_rgba(27,39,45,0.07)] backdrop-blur sm:p-5">
+          <section className="min-w-0 overflow-hidden rounded-[28px] border border-ink/8 bg-[#f7f4ed]/88 p-3 shadow-[0_24px_80px_rgba(27,39,45,0.07)] backdrop-blur sm:p-5">
             <div className="flex items-start justify-between gap-4 px-2 pb-4 pt-2">
               <div>
                 <div className="flex items-center gap-2 text-xs font-semibold text-ink/45">
@@ -1120,7 +1148,7 @@ export default function Home() {
                     variant="ghost"
                     size="sm"
                     onClick={undo}
-                    className="h-8 shrink-0 rounded-full px-2.5 text-[10px] font-bold text-mint-dark"
+                    className="hidden h-8 shrink-0 rounded-full px-2.5 text-[10px] font-bold text-mint-dark sm:inline-flex"
                   >
                     <Undo2 className="size-3.5" /> 元に戻す
                   </Button>
@@ -1207,7 +1235,7 @@ export default function Home() {
                         Math.max(
                           14,
                           Math.round(
-                            ((minutesNow - activeTask.start) /
+                            ((planningNow - activeTask.start) /
                               activeTask.duration) *
                               100,
                           ),
@@ -1309,7 +1337,7 @@ export default function Home() {
       )}
 
       {undoSnapshot && (
-        <div className="fixed inset-x-3 bottom-3 z-[80] mx-auto flex max-w-[520px] items-center gap-3 rounded-2xl border border-white/15 bg-ink px-3 py-3 text-white shadow-[0_18px_60px_rgba(27,39,45,0.34)] sm:bottom-5 sm:px-4">
+        <div className="fixed bottom-3 left-1/2 z-[80] flex w-[calc(100%-1.5rem)] max-w-[520px] -translate-x-1/2 items-center gap-2 overflow-hidden rounded-2xl border border-white/15 bg-ink px-3 py-3 text-white shadow-[0_18px_60px_rgba(27,39,45,0.34)] sm:bottom-5 sm:gap-3 sm:px-4">
           <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-white/10">
             <Undo2 className="size-4 text-mint" />
           </span>
@@ -1606,7 +1634,7 @@ export default function Home() {
             </div>
           </div>
           <p className="rounded-xl bg-mint-soft px-3 py-2.5 text-[10px] leading-5 text-ink/52">
-            この範囲に入り切らない予定は、短縮するか明日へ送ります。
+            終了を開始より早い時刻にすると翌日扱いになります。例：12:00〜04:00。入り切らない予定は短縮するか次の活動日へ送ります。
           </p>
           {settingsSaveMessage && (
             <output
