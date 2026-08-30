@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlarmClock,
+  ArrowLeft,
   ArrowRight,
   Briefcase,
   Calendar,
@@ -215,16 +216,29 @@ function priorityFromLine(line: string): Priority {
 function taskTitleFromLine(line: string, index: number) {
   return (
     line
-      .replace(
-        /(?:^|\s)\d{1,2}:\d{2}\s*\\?\s*[~〜～ー–—-]\s*\d{1,2}:\d{2}(?:\s|$)/,
-        ' ',
-      )
-      .replace(/(?:^|\s)\d{1,2}:\d{2}(?:\s|$)/, ' ')
+      .replace(/\d{1,2}:\d{2}\s*\\?\s*[~〜～ー–—-]\s*\d{1,2}:\d{2}/, ' ')
+      .replace(/\d{1,2}:\d{2}/, ' ')
       .replace(/\d+(?:\.\d+)?\s*時間/, '')
       .replace(/\d+\s*分/, '')
       .replace(/最優先|重要|優先度高|できれば|余裕があれば|優先度低|固定/g, '')
       .trim() || `タスク ${index + 1}`
   );
+}
+
+function normalizeSavedItem(item: SavedItem): SavedItem {
+  const rangeMatch = item.title.match(
+    /(\d{1,2}):(\d{2})\s*\\?\s*[~〜～ー–—-]\s*(\d{1,2}):(\d{2})/,
+  );
+  if (!rangeMatch) return item;
+  const start = Number(rangeMatch[1]) * 60 + Number(rangeMatch[2]);
+  const rawEnd = Number(rangeMatch[3]) * 60 + Number(rangeMatch[4]);
+  const duration = rawEnd <= start ? rawEnd + 1440 - start : rawEnd - start;
+  return {
+    ...item,
+    title: taskTitleFromLine(item.title, 0),
+    duration,
+    fixedStart: start,
+  };
 }
 
 function buildSchedule(
@@ -328,9 +342,9 @@ function parseTasks(
     .filter(Boolean);
   const parsed = lines.map((line, index) => {
     const rangeMatch = line.match(
-      /(?:^|\s)(\d{1,2}):(\d{2})\s*\\?\s*[~〜～ー–—-]\s*(\d{1,2}):(\d{2})(?:\s|$)/,
+      /(\d{1,2}):(\d{2})\s*\\?\s*[~〜～ー–—-]\s*(\d{1,2}):(\d{2})/,
     );
-    const timeMatch = line.match(/(?:^|\s)(\d{1,2}):(\d{2})(?:\s|$)/);
+    const timeMatch = line.match(/(\d{1,2}):(\d{2})/);
     const hoursMatch = line.match(/(\d+(?:\.\d+)?)\s*時間/);
     const minutesMatch = line.match(/(\d+)\s*分/);
     const rangeStart = rangeMatch
@@ -410,12 +424,14 @@ function TaskCard({
   favorite = false,
   onEdit,
   onFavorite,
+  onOpenNow,
 }: {
   task: Task;
   active?: boolean;
   favorite?: boolean;
   onEdit: () => void;
   onFavorite: () => void;
+  onOpenNow?: () => void;
 }) {
   const priorityLabel =
     task.priority === 'high'
@@ -430,15 +446,23 @@ function TaskCard({
         active &&
           'border-coral/35 bg-coral-soft shadow-[0_12px_34px_rgba(238,111,87,0.12)]',
         task.status !== 'todo' && 'opacity-55',
+        onOpenNow && 'cursor-pointer hover:border-coral/55 hover:shadow-md',
       )}
     >
-      <div className="font-mono text-[12px] leading-tight text-ink/55 sm:text-[13px]">
+      {onOpenNow && (
+        <button
+          aria-label={`${task.title}をNOW画面で開く`}
+          onClick={onOpenNow}
+          className="absolute inset-0 z-0 rounded-2xl"
+        />
+      )}
+      <div className="pointer-events-none relative z-[1] font-mono text-[12px] leading-tight text-ink/55 sm:text-[13px]">
         <strong className="block text-[14px] font-semibold text-ink sm:text-[15px]">
           {task.tomorrow ? '明日' : toTime(task.start)}
         </strong>
         <span>{task.tomorrow ? toTime(task.start) : toTime(task.end)}</span>
       </div>
-      <div className="min-w-0">
+      <div className="pointer-events-none relative z-[1] min-w-0">
         <div className="flex flex-wrap items-center gap-2">
           <h3
             className={cn(
@@ -456,6 +480,9 @@ function TaskCard({
               固定
             </Badge>
           )}
+          {onOpenNow && (
+            <Badge className="h-5 bg-coral text-[9px] text-white">NOW</Badge>
+          )}
           {task.shortened && (
             <Badge className="h-5 bg-sun/20 text-[10px] text-ink">短縮</Badge>
           )}
@@ -466,17 +493,23 @@ function TaskCard({
           <span>{priorityLabel}</span>
         </p>
       </div>
-      <div className="flex items-center gap-0.5">
+      <div className="relative z-10 flex items-center gap-0.5">
         <button
           aria-label="所要時間を編集"
-          onClick={onEdit}
+          onClick={(event) => {
+            event.stopPropagation();
+            onEdit();
+          }}
           className="grid size-7 place-items-center rounded-full text-ink/28 transition hover:bg-ink/5 hover:text-ink"
         >
           <Pencil className="size-3.5" />
         </button>
         <button
           aria-label={favorite ? '定番から外す' : '定番に保存'}
-          onClick={onFavorite}
+          onClick={(event) => {
+            event.stopPropagation();
+            onFavorite();
+          }}
           className={cn(
             'grid size-7 place-items-center rounded-full transition hover:bg-sun/15',
             favorite ? 'text-sun-dark' : 'text-ink/25 hover:text-sun-dark',
@@ -508,6 +541,7 @@ function TaskCard({
 }
 
 export default function Home() {
+  const scheduleRef = useRef<HTMLElement>(null);
   const [input, setInput] = useState(starterText);
   const [priorityChoices, setPriorityChoices] = useState<
     Record<string, Priority>
@@ -550,17 +584,19 @@ export default function Home() {
       if (!response.ok) return;
       const data = (await response.json()) as PlannerPayload;
       setSavedItems(
-        data.items.map((item) => ({
-          id: item.id,
-          title: item.title,
-          duration: item.duration,
-          priority: item.priority,
-          fixedStart: item.fixed_start,
-          recurrence: item.recurrence,
-          recurrenceDays: JSON.parse(item.recurrence_days || '[]'),
-          favorite: Boolean(item.favorite),
-          useCount: item.use_count,
-        })),
+        data.items.map((item) =>
+          normalizeSavedItem({
+            id: item.id,
+            title: item.title,
+            duration: item.duration,
+            priority: item.priority,
+            fixedStart: item.fixed_start,
+            recurrence: item.recurrence,
+            recurrenceDays: JSON.parse(item.recurrence_days || '[]'),
+            favorite: Boolean(item.favorite),
+            useCount: item.use_count,
+          }),
+        ),
       );
       const nextSettings = {
         dayStart: data.settings.day_start,
@@ -599,12 +635,16 @@ export default function Home() {
     (task) => task.status === 'todo' && !task.tomorrow,
   );
   const planningNow = toPlanningMinutes(minutesNow, settings);
-  const activeTask = useMemo(
+  const currentTask = useMemo(
     () =>
       remaining.find(
         (task) => planningNow >= task.start && planningNow < task.end,
-      ) ?? remaining[0],
+      ),
     [remaining, planningNow],
+  );
+  const activeTask = useMemo(
+    () => currentTask ?? remaining[0],
+    [currentTask, remaining],
   );
   const draftTasks = useMemo(
     () =>
@@ -631,6 +671,11 @@ export default function Home() {
   );
   const quickItems = savedItems
     .filter((item) => item.favorite || item.recurrence === 'none')
+    .filter(
+      (item, index, items) =>
+        items.findIndex((candidate) => candidate.title === item.title) ===
+        index,
+    )
     .slice(0, 8);
 
   function remember(label: string) {
@@ -651,6 +696,26 @@ export default function Home() {
     );
     setNotice(`「${item.title}」を入力欄に追加しました`);
   }
+  function deleteSavedItem(item: SavedItem) {
+    void postPlanner({ action: 'delete_item', id: item.id })
+      .then(() => setNotice(`「${item.title}」をよく使う予定から削除しました`))
+      .catch(() => setNotice('削除できませんでした。もう一度お試しください'));
+  }
+  function openNow() {
+    setView('now');
+    window.setTimeout(() => window.scrollTo({ top: 0, behavior: 'smooth' }), 0);
+  }
+  function returnToSchedule() {
+    setView('plan');
+    window.setTimeout(
+      () =>
+        scheduleRef.current?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'start',
+        }),
+      0,
+    );
+  }
   function generatePlan() {
     const routines = savedItems
       .filter(appliesToday)
@@ -667,7 +732,7 @@ export default function Home() {
       (task) => task.status === 'done',
     ).length;
     setTasks(next);
-    setView('plan');
+    returnToSchedule();
     setUndoSnapshot(null);
     setNotice(
       completedPastPlans > 0
@@ -749,7 +814,7 @@ export default function Home() {
     setNotice('大事な予定を残し、入り切らない分は明日へ送りました');
     setIsReplanOpen(false);
     setSelectedReason(null);
-    setView('plan');
+    returnToSchedule();
   }
   function openEdit(task: Task) {
     setEditingTask(task);
@@ -894,7 +959,7 @@ export default function Home() {
             aria-label="画面切り替え"
           >
             <button
-              onClick={() => setView('plan')}
+              onClick={returnToSchedule}
               className={cn(
                 'rounded-full px-3.5 py-1.5 text-xs font-semibold transition',
                 view === 'plan'
@@ -905,7 +970,7 @@ export default function Home() {
               今日
             </button>
             <button
-              onClick={() => setView('now')}
+              onClick={openNow}
               className={cn(
                 'flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition',
                 view === 'now'
@@ -1030,17 +1095,28 @@ export default function Home() {
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {quickItems.map((item) => (
-                      <button
+                      <div
                         key={item.id}
-                        onClick={() => appendSaved(item)}
-                        className="flex items-center gap-1 rounded-full border border-ink/8 bg-white px-2.5 py-1.5 text-[10px] font-semibold text-ink/60 transition hover:border-mint/35 hover:text-ink"
+                        className="flex max-w-full items-center rounded-full border border-ink/8 bg-white text-ink/60 transition hover:border-mint/35 hover:text-ink"
                       >
-                        {item.favorite && (
-                          <Star className="size-3 fill-sun text-sun-dark" />
-                        )}
-                        {item.title}
-                        <Plus className="size-3" />
-                      </button>
+                        <button
+                          onClick={() => appendSaved(item)}
+                          className="flex min-w-0 items-center gap-1.5 py-1.5 pl-2.5 pr-1 text-left text-[10px] font-semibold"
+                        >
+                          {item.favorite && (
+                            <Star className="size-3 shrink-0 fill-sun text-sun-dark" />
+                          )}
+                          <span className="truncate">{savedLine(item)}</span>
+                          <Plus className="size-3 shrink-0" />
+                        </button>
+                        <button
+                          aria-label={`${item.title}を削除`}
+                          onClick={() => deleteSavedItem(item)}
+                          className="mr-1 grid size-6 shrink-0 place-items-center rounded-full text-ink/25 transition hover:bg-coral-soft hover:text-coral"
+                        >
+                          <Trash2 className="size-3" />
+                        </button>
+                      </div>
                     ))}
                   </div>
                 </div>
@@ -1113,7 +1189,10 @@ export default function Home() {
               ))}
             </div>
           </section>
-          <section className="min-w-0 overflow-hidden rounded-[28px] border border-ink/8 bg-[#f7f4ed]/88 p-3 shadow-[0_24px_80px_rgba(27,39,45,0.07)] backdrop-blur sm:p-5">
+          <section
+            ref={scheduleRef}
+            className="min-w-0 scroll-mt-[84px] overflow-hidden rounded-[28px] border border-ink/8 bg-[#f7f4ed]/88 p-3 shadow-[0_24px_80px_rgba(27,39,45,0.07)] backdrop-blur sm:p-5"
+          >
             <div className="flex items-start justify-between gap-4 px-2 pb-4 pt-2">
               <div>
                 <div className="flex items-center gap-2 text-xs font-semibold text-ink/45">
@@ -1168,6 +1247,9 @@ export default function Home() {
                     favorite={saved?.favorite}
                     onEdit={() => openEdit(task)}
                     onFavorite={() => toggleFavorite(task)}
+                    onOpenNow={
+                      task.id === currentTask?.id ? openNow : undefined
+                    }
                   />
                 );
               })}
@@ -1194,7 +1276,13 @@ export default function Home() {
             <div className="relative overflow-hidden rounded-[32px] bg-ink p-6 text-white shadow-[0_35px_100px_rgba(27,39,45,0.22)] sm:p-9">
               <div className="absolute -right-20 -top-20 size-64 rounded-full bg-coral/20 blur-3xl" />
               <div className="relative">
-                <div className="flex items-center justify-between">
+                <button
+                  onClick={returnToSchedule}
+                  className="flex items-center gap-2 rounded-xl border border-white/12 bg-white/8 px-3 py-2 text-xs font-bold text-white/78 transition hover:bg-white/14 hover:text-white"
+                >
+                  <ArrowLeft className="size-4" /> 今日の時間割へ戻る
+                </button>
+                <div className="mt-6 flex items-center justify-between">
                   <Badge className="h-7 bg-white/10 px-3 text-white">
                     <span className="size-1.5 animate-pulse rounded-full bg-mint" />{' '}
                     NOW
