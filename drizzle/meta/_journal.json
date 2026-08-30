@@ -15,6 +15,13 @@
       "when": 1788098660544,
       "tag": "0001_daily_plans",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1788099527133,
+      "tag": "0002_weekly_tasks",
+      "breakpoints": true
     }
   ]
 }

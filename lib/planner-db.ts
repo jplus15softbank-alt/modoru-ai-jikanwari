@@ -26,6 +26,15 @@ export type DailyPlanRow = {
   updated_at: string;
 };
 
+export type WeeklyTaskRow = {
+  id: number;
+  week_key: string;
+  title: string;
+  duration: number;
+  priority: 'high' | 'medium' | 'low';
+  created_at: string;
+};
+
 export function getPlannerDb() {
   return (env as unknown as { DB: D1Database }).DB;
 }
@@ -55,6 +64,16 @@ export async function ensurePlannerSchema(db: D1Database) {
       input_text TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL DEFAULT ''
     )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS weekly_tasks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      week_key TEXT NOT NULL,
+      title TEXT NOT NULL,
+      duration INTEGER NOT NULL DEFAULT 45,
+      priority TEXT NOT NULL DEFAULT 'medium',
+      created_at TEXT NOT NULL DEFAULT ''
+    )`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_weekly_tasks_week_key
+      ON weekly_tasks (week_key)`),
     db.prepare(
       'INSERT OR IGNORE INTO planner_settings (id, day_start, day_end) VALUES (1, 510, 1290)',
     ),

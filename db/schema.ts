@@ -25,3 +25,12 @@ export const dailyPlans = sqliteTable('daily_plans', {
   inputText: text('input_text').notNull().default(''),
   updatedAt: text('updated_at').notNull().default(''),
 });
+
+export const weeklyTasks = sqliteTable('weekly_tasks', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  weekKey: text('week_key').notNull(),
+  title: text('title').notNull(),
+  duration: integer('duration').notNull().default(45),
+  priority: text('priority').notNull().default('medium'),
+  createdAt: text('created_at').notNull().default(''),
+});

@@ -14,6 +14,7 @@ import {
   FastForward,
   Flag,
   Heart,
+  Inbox,
   Moon,
   MoreHorizontal,
   Pencil,
@@ -56,12 +57,24 @@ type Task = {
   originalDuration: number;
   priority: Priority;
   fixed: boolean;
+  flexible?: boolean;
   fixedStart?: number;
+  windowStart?: number;
+  windowEnd?: number;
   start: number;
   end: number;
   status: TaskStatus;
   shortened?: boolean;
   tomorrow?: boolean;
+  changeReason?: string;
+};
+type WeeklyTask = {
+  id: number;
+  week_key: string;
+  title: string;
+  duration: number;
+  priority: Priority;
+  created_at: string;
 };
 type SavedItem = {
   id: number;
@@ -100,6 +113,7 @@ type PlannerPayload = {
     input_text: string;
     updated_at: string;
   } | null;
+  weekly_tasks: WeeklyTask[];
 };
 
 const DEFAULT_SETTINGS: PlannerSettings = { dayStart: 510, dayEnd: 1290 };
@@ -152,6 +166,13 @@ function planDateKey(settings: PlannerSettings) {
   return dateKey(now);
 }
 
+function currentWeekKey() {
+  const date = new Date();
+  const daysFromMonday = (date.getDay() + 6) % 7;
+  date.setDate(date.getDate() - daysFromMonday);
+  return dateKey(date);
+}
+
 function toTime(total: number) {
   const normalized = ((total % 1440) + 1440) % 1440;
   return `${String(Math.floor(normalized / 60)).padStart(2, '0')}:${String(normalized % 60).padStart(2, '0')}`;
@@ -186,14 +207,113 @@ function priorityFromLine(line: string): Priority {
       ? 'low'
       : 'medium';
 }
+function normalizeClockText(line: string) {
+  return line.replace(
+    /(\d{1,2})時(?!間)(?:(\d{1,2})分)?/g,
+    (_, hours: string, minutes?: string) =>
+      `${hours}:${minutes?.padStart(2, '0') ?? '00'}`,
+  );
+}
+function timingFromLine(line: string, settings: PlannerSettings) {
+  const normalized = normalizeClockText(line);
+  const rangeMatch = normalized.match(
+    /(\d{1,2}):(\d{2})\s*\\?\s*[~〜～ー–—-]\s*(\d{1,2}):(\d{2})/,
+  );
+  const timeMatch = normalized.match(/(\d{1,2}):(\d{2})/);
+  const flexibleIntent = /いつでも|ごろ|頃|の間|までに|柔軟/.test(line);
+  const namedWindow = [
+    { pattern: /昼ごろ|昼頃/, start: 11 * 60, end: 14 * 60 },
+    {
+      pattern: /(?:^|\s)朝(?=\s|なら|いつでも|ごろ|頃|$)/,
+      start: 7 * 60,
+      end: 10 * 60,
+    },
+    {
+      pattern: /(?:^|\s)午前(?=\s|なら|いつでも|ごろ|頃|$)/,
+      start: 8 * 60,
+      end: 12 * 60,
+    },
+    {
+      pattern: /(?:^|\s)昼(?=\s|なら|いつでも|ごろ|頃|$)/,
+      start: 11 * 60,
+      end: 14 * 60,
+    },
+    {
+      pattern: /(?:^|\s)午後(?=\s|なら|いつでも|ごろ|頃|$)/,
+      start: 12 * 60,
+      end: 17 * 60,
+    },
+    {
+      pattern: /(?:^|\s)夕方(?=\s|なら|いつでも|ごろ|頃|$)/,
+      start: 16 * 60,
+      end: 19 * 60,
+    },
+    {
+      pattern: /(?:^|\s)夜(?=\s|なら|いつでも|ごろ|頃|$)/,
+      start: 18 * 60,
+      end: 22 * 60,
+    },
+  ].find(({ pattern }) => pattern.test(line));
+  const rangeStart = rangeMatch
+    ? Number(rangeMatch[1]) * 60 + Number(rangeMatch[2])
+    : undefined;
+  const rangeEndRaw = rangeMatch
+    ? Number(rangeMatch[3]) * 60 + Number(rangeMatch[4])
+    : undefined;
+  const explicitFlexible = Boolean(rangeMatch && flexibleIntent);
+  const flexible = explicitFlexible || Boolean(namedWindow);
+  const windowStartRaw = explicitFlexible ? rangeStart : namedWindow?.start;
+  const windowEndRaw = explicitFlexible ? rangeEndRaw : namedWindow?.end;
+  const windowStart =
+    windowStartRaw === undefined
+      ? undefined
+      : toPlanningMinutes(windowStartRaw, settings);
+  let windowEnd =
+    windowEndRaw === undefined
+      ? undefined
+      : toPlanningMinutes(windowEndRaw, settings);
+  if (
+    windowStart !== undefined &&
+    windowEnd !== undefined &&
+    windowEnd <= windowStart
+  ) {
+    windowEnd += 1440;
+  }
+  const rawFixedStart = flexible
+    ? undefined
+    : (rangeStart ??
+      (timeMatch
+        ? Number(timeMatch[1]) * 60 + Number(timeMatch[2])
+        : undefined));
+  return {
+    normalized,
+    rangeStart,
+    rangeEndRaw,
+    fixedStart:
+      rawFixedStart === undefined
+        ? undefined
+        : toPlanningMinutes(rawFixedStart, settings),
+    flexible,
+    windowStart,
+    windowEnd,
+  };
+}
 function taskTitleFromLine(line: string, index: number) {
   return (
-    line
+    normalizeClockText(line)
       .replace(/\d{1,2}:\d{2}\s*\\?\s*[~〜～ー–—-]\s*\d{1,2}:\d{2}/, ' ')
       .replace(/\d{1,2}:\d{2}/, ' ')
       .replace(/\d+(?:\.\d+)?\s*時間/, '')
       .replace(/\d+\s*分/, '')
-      .replace(/最優先|重要|優先度高|できれば|余裕があれば|優先度低|固定/g, '')
+      .replace(
+        /最優先|重要|優先度高|できれば|余裕があれば|優先度低|固定|絶対|柔軟/g,
+        '',
+      )
+      .replace(
+        /(?:^|\s)(?:昼ごろ|昼頃|朝|午前|昼|午後|夕方|夜)(?=\s|なら|いつでも|ごろ|頃|$)/g,
+        ' ',
+      )
+      .replace(/ならいつでも|いつでも|ごろ|頃|の間に?|までに/g, '')
       .trim() || `タスク ${index + 1}`
   );
 }
@@ -250,7 +370,14 @@ function buildSchedule(
     ...items.filter((item) => item.status !== 'todo'),
     ...items
       .filter((item) => item.status === 'todo' && !item.fixed)
-      .sort((a, b) => priorityRank[a.priority] - priorityRank[b.priority]),
+      .sort((a, b) => {
+        const deadlineA = a.flexible ? (a.windowEnd ?? dayEnd) : Infinity;
+        const deadlineB = b.flexible ? (b.windowEnd ?? dayEnd) : Infinity;
+        return (
+          deadlineA - deadlineB ||
+          priorityRank[a.priority] - priorityRank[b.priority]
+        );
+      }),
     ...items
       .filter((item) => item.status === 'todo' && item.fixed)
       .sort((a, b) => (a.fixedStart ?? 0) - (b.fixedStart ?? 0)),
@@ -274,18 +401,34 @@ function buildSchedule(
       cursor = Math.max(cursor, end + 10);
       return { ...item, duration, start, end, shortened, tomorrow: false };
     }
-    const nextFixed = fixedFuture.find(
-      (fixed) => (fixed.fixedStart ?? 0) > cursor,
-    );
-    if (nextFixed && cursor + duration > (nextFixed.fixedStart ?? dayEnd)) {
-      const available = (nextFixed.fixedStart ?? dayEnd) - cursor - 10;
-      if (available >= 20 && item.priority !== 'high') {
-        duration = available;
-        shortened = true;
-      } else
-        cursor = (nextFixed.fixedStart ?? cursor) + nextFixed.duration + 10;
+    if (item.flexible && item.windowStart !== undefined) {
+      cursor = Math.max(cursor, item.windowStart);
+      if (item.windowEnd !== undefined && cursor + duration > item.windowEnd) {
+        tomorrow = true;
+      }
     }
-    if (cursor + duration > dayEnd) {
+    if (!tomorrow) {
+      const nextFixed = fixedFuture.find(
+        (fixed) => (fixed.fixedStart ?? 0) > cursor,
+      );
+      if (nextFixed && cursor + duration > (nextFixed.fixedStart ?? dayEnd)) {
+        const available = (nextFixed.fixedStart ?? dayEnd) - cursor - 10;
+        if (available >= 20 && item.priority !== 'high') {
+          duration = available;
+          shortened = true;
+        } else {
+          cursor = (nextFixed.fixedStart ?? cursor) + nextFixed.duration + 10;
+        }
+      }
+      if (
+        item.flexible &&
+        item.windowEnd !== undefined &&
+        cursor + duration > item.windowEnd
+      ) {
+        tomorrow = true;
+      }
+    }
+    if (!tomorrow && cursor + duration > dayEnd) {
       const available = dayEnd - cursor;
       if (available >= 20 && item.priority === 'high') {
         duration = available;
@@ -302,6 +445,38 @@ function buildSchedule(
   );
 }
 
+function addReplanReasons(before: Task[], after: Task[], reason?: string) {
+  return after.map((task) => {
+    const previous = before.find((item) => item.id === task.id);
+    if (!previous || task.status !== 'todo') {
+      return { ...task, changeReason: undefined };
+    }
+    const changes: string[] = [];
+    if (task.duration < previous.duration) {
+      changes.push(
+        `${task.duration}分に短縮（${reason === 'tired' ? '疲れを考慮' : '固定予定と残り時間を守るため'}）`,
+      );
+    }
+    if (task.tomorrow && !previous.tomorrow) {
+      changes.push(
+        task.flexible
+          ? '希望の時間帯に収まらないため明日へ移動'
+          : '今日の残り時間に入りきらないため明日へ移動',
+      );
+    } else if (!task.fixed && task.start !== previous.start) {
+      changes.push(
+        task.flexible
+          ? `柔軟な時間帯の中で${toTime(task.start)}へ移動`
+          : `現在時刻から${toTime(task.start)}へ移動`,
+      );
+    }
+    return {
+      ...task,
+      changeReason: changes.length > 0 ? changes.join('・') : undefined,
+    };
+  });
+}
+
 function parseTasks(
   text: string,
   now: number,
@@ -314,23 +489,19 @@ function parseTasks(
     .map((line) => line.trim())
     .filter(Boolean);
   const parsed = lines.map((line, index) => {
-    const rangeMatch = line.match(
-      /(\d{1,2}):(\d{2})\s*\\?\s*[~〜～ー–—-]\s*(\d{1,2}):(\d{2})/,
-    );
-    const timeMatch = line.match(/(\d{1,2}):(\d{2})/);
-    const hoursMatch = line.match(/(\d+(?:\.\d+)?)\s*時間/);
-    const minutesMatch = line.match(/(\d+)\s*分/);
-    const rangeStart = rangeMatch
-      ? Number(rangeMatch[1]) * 60 + Number(rangeMatch[2])
-      : undefined;
-    const rangeEndRaw = rangeMatch
-      ? Number(rangeMatch[3]) * 60 + Number(rangeMatch[4])
-      : undefined;
+    const timing = timingFromLine(line, settings);
+    const durationText = timing.normalized
+      .replace(/\d{1,2}:\d{2}\s*\\?\s*[~〜～ー–—-]\s*\d{1,2}:\d{2}/, ' ')
+      .replace(/\d{1,2}:\d{2}/, ' ');
+    const hoursMatch = durationText.match(/(\d+(?:\.\d+)?)\s*時間/);
+    const minutesMatch = durationText.match(/(\d+)\s*分/);
     const rangeDuration =
-      rangeStart !== undefined && rangeEndRaw !== undefined
-        ? rangeEndRaw <= rangeStart
-          ? rangeEndRaw + 1440 - rangeStart
-          : rangeEndRaw - rangeStart
+      !timing.flexible &&
+      timing.rangeStart !== undefined &&
+      timing.rangeEndRaw !== undefined
+        ? timing.rangeEndRaw <= timing.rangeStart
+          ? timing.rangeEndRaw + 1440 - timing.rangeStart
+          : timing.rangeEndRaw - timing.rangeStart
         : undefined;
     const duration = hoursMatch
       ? Math.round(Number(hoursMatch[1]) * 60)
@@ -338,16 +509,8 @@ function parseTasks(
         ? Number(minutesMatch[1])
         : (rangeDuration ?? 45);
     const priority = priorityOverrides[index] ?? priorityFromLine(line);
-    const rawFixedStart =
-      rangeStart ??
-      (timeMatch
-        ? Number(timeMatch[1]) * 60 + Number(timeMatch[2])
-        : undefined);
-    const fixedStart =
-      rawFixedStart === undefined
-        ? undefined
-        : toPlanningMinutes(rawFixedStart, settings);
-    const fixed = /固定/.test(line) || fixedStart !== undefined;
+    const fixedStart = timing.fixedStart;
+    const fixed = !timing.flexible && fixedStart !== undefined;
     const title = taskTitleFromLine(line, index);
     const alreadyCompleted =
       fixedStart !== undefined && fixedStart + duration <= planningNow;
@@ -359,7 +522,10 @@ function parseTasks(
       originalDuration: duration,
       priority,
       fixed,
+      flexible: timing.flexible,
       fixedStart,
+      windowStart: timing.windowStart,
+      windowEnd: timing.windowEnd,
       start,
       end: start + duration,
       status: (alreadyCompleted ? 'done' : 'todo') as TaskStatus,
@@ -453,6 +619,17 @@ function TaskCard({
               固定
             </Badge>
           )}
+          {task.flexible && (
+            <Badge
+              variant="outline"
+              className="h-5 border-mint/25 bg-mint-soft text-[10px] text-mint-dark"
+            >
+              柔軟{' '}
+              {task.windowStart !== undefined && task.windowEnd !== undefined
+                ? `${toTime(task.windowStart)}〜${toTime(task.windowEnd)}`
+                : ''}
+            </Badge>
+          )}
           {onOpenNow && (
             <Badge className="h-5 bg-coral text-[9px] text-white">NOW</Badge>
           )}
@@ -525,6 +702,7 @@ export default function Home() {
   const [carryoverTasks, setCarryoverTasks] = useState<Task[]>([]);
   const [isPlanLoaded, setIsPlanLoaded] = useState(false);
   const [savedItems, setSavedItems] = useState<SavedItem[]>([]);
+  const [weeklyTasks, setWeeklyTasks] = useState<WeeklyTask[]>([]);
   const [settings, setSettings] = useState<PlannerSettings>(DEFAULT_SETTINGS);
   const [view, setView] = useState<'plan' | 'now'>('plan');
   const [minutesNow, setMinutesNow] = useState(() => {
@@ -533,6 +711,7 @@ export default function Home() {
   });
   const [isReplanOpen, setIsReplanOpen] = useState(false);
   const [isRoutineOpen, setIsRoutineOpen] = useState(false);
+  const [isWeeklyOpen, setIsWeeklyOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
   const [editDuration, setEditDuration] = useState('45');
@@ -546,6 +725,9 @@ export default function Home() {
   const [routineRecurrence, setRoutineRecurrence] =
     useState<Recurrence>('daily');
   const [routineDays, setRoutineDays] = useState<number[]>([1, 2, 3, 4, 5]);
+  const [weeklyTitle, setWeeklyTitle] = useState('');
+  const [weeklyDuration, setWeeklyDuration] = useState('45');
+  const [weeklyPriority, setWeeklyPriority] = useState<Priority>('medium');
   const [settingsStart, setSettingsStart] = useState(
     toTime(DEFAULT_SETTINGS.dayStart),
   );
@@ -558,7 +740,7 @@ export default function Home() {
   async function loadPlanner({ restorePlan = true } = {}) {
     try {
       const response = await fetch(
-        `/api/planner?date=${encodeURIComponent(planDateRef.current)}&previousDate=${encodeURIComponent(previousPlanKey(planDateRef.current))}`,
+        `/api/planner?date=${encodeURIComponent(planDateRef.current)}&previousDate=${encodeURIComponent(previousPlanKey(planDateRef.current))}&weekKey=${encodeURIComponent(currentWeekKey())}`,
         { cache: 'no-store' },
       );
       if (!response.ok) return;
@@ -578,6 +760,7 @@ export default function Home() {
           }),
         ),
       );
+      setWeeklyTasks(data.weekly_tasks ?? []);
       const nextSettings = {
         dayStart: data.settings.day_start,
         dayEnd: data.settings.day_end,
@@ -697,18 +880,28 @@ export default function Home() {
         .filter(Boolean)
         .map((line, index) => {
           const title = taskTitleFromLine(line, index);
+          const timing = timingFromLine(line, settings);
           return {
             index,
             title,
             priority: priorityChoices[title] ?? priorityFromLine(line),
+            timingLabel:
+              timing.fixedStart !== undefined
+                ? `固定 ${toTime(timing.fixedStart)}`
+                : timing.flexible &&
+                    timing.windowStart !== undefined &&
+                    timing.windowEnd !== undefined
+                  ? `柔軟 ${toTime(timing.windowStart)}〜${toTime(timing.windowEnd)}`
+                  : 'おまかせ',
           };
         }),
-    [input, priorityChoices],
+    [input, priorityChoices, settings],
   );
   const completed = tasks.filter((task) => task.status === 'done').length;
   const progress = tasks.length
     ? Math.round((completed / tasks.length) * 100)
     : 0;
+  const replanChanges = tasks.filter((task) => task.changeReason);
   const recurringItems = savedItems.filter(
     (item) => item.recurrence !== 'none',
   );
@@ -778,6 +971,64 @@ export default function Home() {
         );
         setNotice('削除できませんでした。予定を元に戻しました');
       });
+  }
+  function deleteWeeklyTask(item: WeeklyTask, movedToToday = false) {
+    setWeeklyTasks((current) =>
+      current.filter((weeklyTask) => weeklyTask.id !== item.id),
+    );
+    void fetch('/api/planner', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'delete_weekly_task',
+        id: item.id,
+        weekKey: currentWeekKey(),
+      }),
+    })
+      .then((response) => {
+        if (!response.ok) throw new Error('delete failed');
+      })
+      .catch(() => {
+        setWeeklyTasks((current) =>
+          current.some((weeklyTask) => weeklyTask.id === item.id)
+            ? current
+            : [item, ...current],
+        );
+        setNotice(
+          movedToToday
+            ? '今日には追加しましたが、今週箱から削除できませんでした'
+            : '削除できなかったため、今週箱に戻しました',
+        );
+      });
+  }
+  function moveWeeklyTaskToToday(item: WeeklyTask) {
+    const line = `${item.title} ${item.duration}分`;
+    setInput((current) => [current.trim(), line].filter(Boolean).join('\n'));
+    setPriorityChoices((current) => ({
+      ...current,
+      [item.title]: item.priority,
+    }));
+    deleteWeeklyTask(item, true);
+    setNotice(`「${item.title}」を今日やることに移しました`);
+    setIsWeeklyOpen(false);
+  }
+  function saveWeeklyTask() {
+    const title = weeklyTitle.trim();
+    if (!title) return;
+    void postPlanner({
+      action: 'save_weekly_task',
+      weekKey: currentWeekKey(),
+      title,
+      duration: Math.max(5, Number(weeklyDuration) || 45),
+      priority: weeklyPriority,
+    })
+      .then(() => {
+        setWeeklyTitle('');
+        setWeeklyDuration('45');
+        setWeeklyPriority('medium');
+        setNotice(`「${title}」を今週やること箱に保存しました`);
+      })
+      .catch(() => setNotice('今週箱に保存できませんでした'));
   }
   function openNow() {
     setView('now');
@@ -883,16 +1134,25 @@ export default function Home() {
   }
   function applyReplan() {
     remember('時間割の組み直しを取り消せます');
-    const next = buildSchedule(
+    const next = addReplanReasons(
       tasks,
-      planningNow,
+      buildSchedule(
+        tasks,
+        planningNow,
+        selectedReason ?? undefined,
+        settings.dayStart,
+        settings.dayEnd,
+      ),
       selectedReason ?? undefined,
-      settings.dayStart,
-      settings.dayEnd,
     );
+    const changedCount = next.filter((task) => task.changeReason).length;
     setTasks(next);
     saveTodayPlan(next);
-    setNotice('大事な予定を残し、入り切らない分は明日へ送りました');
+    setNotice(
+      changedCount > 0
+        ? `${changedCount}件を変更しました。理由も下に表示しています`
+        : '予定を確認しました。大きな変更は必要ありませんでした',
+    );
     setIsReplanOpen(false);
     setSelectedReason(null);
     returnToSchedule();
@@ -1116,7 +1376,8 @@ export default function Home() {
                 className="min-h-[156px] resize-none rounded-[17px] border-ink/8 bg-paper/75 px-4 py-3.5 text-[14px] leading-7 shadow-inner shadow-ink/[0.02] focus-visible:border-mint/60 focus-visible:ring-mint/10"
                 placeholder={`例：
 企画書のたたき台 80分
-テニス21:00〜22:00`}
+ランチ 絶対12時 60分
+読書 昼ごろならいつでも 30分`}
               />
               {carryoverTasks.length > 0 && (
                 <div className="mt-3 rounded-2xl border border-sun/30 bg-sun/10 p-3">
@@ -1156,8 +1417,22 @@ export default function Home() {
                         key={`${draft.index}-${draft.title}`}
                         className="flex items-center gap-2 rounded-xl bg-white px-2.5 py-2"
                       >
-                        <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-ink/68">
-                          {draft.title}
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[11px] font-semibold text-ink/68">
+                            {draft.title}
+                          </span>
+                          <span
+                            className={cn(
+                              'mt-0.5 block text-[9px] font-semibold',
+                              draft.timingLabel.startsWith('固定')
+                                ? 'text-coral'
+                                : draft.timingLabel.startsWith('柔軟')
+                                  ? 'text-mint-dark'
+                                  : 'text-ink/30',
+                            )}
+                          >
+                            {draft.timingLabel}
+                          </span>
                         </span>
                         <div
                           className="flex shrink-0 rounded-lg bg-paper p-0.5"
@@ -1234,6 +1509,26 @@ export default function Home() {
               )}
               <div className="mt-3 grid gap-2 border-t border-ink/6 pt-3 sm:grid-cols-2">
                 <button
+                  onClick={() => setIsWeeklyOpen(true)}
+                  className="flex items-center gap-3 rounded-2xl border border-sun/25 bg-sun/10 px-3 py-3 text-left transition hover:border-sun/45 hover:bg-sun/15 sm:col-span-2"
+                >
+                  <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-white text-sun-dark">
+                    <Inbox className="size-4" />
+                  </span>
+                  <span>
+                    <strong className="block text-[11px] text-ink">
+                      今週やること箱
+                    </strong>
+                    <span className="mt-0.5 block text-[9px] text-ink/42">
+                      日付を決めずに預ける
+                    </span>
+                  </span>
+                  <Badge className="ml-auto h-6 bg-white text-[10px] text-ink shadow-sm">
+                    {weeklyTasks.length}件
+                  </Badge>
+                  <ChevronRight className="size-4 text-ink/30" />
+                </button>
+                <button
                   onClick={() => setIsRoutineOpen(true)}
                   className="flex items-center gap-3 rounded-2xl border border-mint/18 bg-mint-soft px-3 py-3 text-left transition hover:border-mint/35 hover:bg-mint/15"
                 >
@@ -1274,7 +1569,7 @@ export default function Home() {
               </div>
               <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <p className="text-[10px] leading-4 text-ink/38">
-                  「夜ご飯 19:00〜20:00」の時間帯指定も使えます
+                  「絶対12時」は固定、「昼ごろならいつでも」は柔軟に配置します
                 </p>
                 <Button
                   onClick={generatePlan}
@@ -1353,6 +1648,28 @@ export default function Home() {
                 )}
               </div>
             </div>
+            {replanChanges.length > 0 && (
+              <div className="mb-4 rounded-2xl border border-coral/18 bg-coral-soft/55 p-3.5">
+                <div className="flex items-center gap-2 text-xs font-bold text-coral">
+                  <RotateCcw className="size-3.5" /> 組み直した内容
+                </div>
+                <div className="mt-2.5 max-h-36 space-y-2 overflow-auto pr-1">
+                  {replanChanges.map((task) => (
+                    <div
+                      key={task.id}
+                      className="rounded-xl bg-white/80 px-3 py-2"
+                    >
+                      <p className="text-[11px] font-bold text-ink/75">
+                        {task.title}
+                      </p>
+                      <p className="mt-0.5 text-[10px] leading-4 text-ink/48">
+                        {task.changeReason}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="space-y-2.5">
               {tasks.length === 0 && (
                 <div className="rounded-[22px] border border-dashed border-ink/12 bg-white/55 px-5 py-12 text-center">
@@ -1657,6 +1974,118 @@ export default function Home() {
           <p className="mt-3 text-center text-[10px] text-ink/35">
             今日できなかった分は、失敗ではありません。
           </p>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={isWeeklyOpen} onOpenChange={setIsWeeklyOpen}>
+        <DialogContent className="max-w-[560px] rounded-[28px] border-ink/8 bg-paper p-5 sm:p-7">
+          <DialogHeader>
+            <div className="mb-3 grid size-11 place-items-center rounded-2xl bg-sun/15 text-sun-dark">
+              <Inbox className="size-5" />
+            </div>
+            <DialogTitle className="text-2xl font-bold">
+              今週やること箱
+            </DialogTitle>
+            <DialogDescription>
+              日付はまだ決めず、今週中にやりたいことを預けます。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="mt-2 grid gap-3 sm:grid-cols-[1fr_110px]">
+            <label htmlFor="weekly-title" className="text-xs font-bold">
+              やること
+              <Input
+                id="weekly-title"
+                value={weeklyTitle}
+                onChange={(event) => setWeeklyTitle(event.target.value)}
+                className="mt-1.5 h-10 rounded-xl bg-white"
+                placeholder="資料の下書き"
+              />
+            </label>
+            <label htmlFor="weekly-duration" className="text-xs font-bold">
+              所要時間
+              <Input
+                id="weekly-duration"
+                type="number"
+                min="5"
+                step="5"
+                value={weeklyDuration}
+                onChange={(event) => setWeeklyDuration(event.target.value)}
+                className="mt-1.5 h-10 rounded-xl bg-white"
+              />
+            </label>
+            <label
+              htmlFor="weekly-priority"
+              className="text-xs font-bold sm:col-span-2"
+            >
+              優先度
+              <NativeSelect
+                id="weekly-priority"
+                value={weeklyPriority}
+                onChange={(event) =>
+                  setWeeklyPriority(event.target.value as Priority)
+                }
+                className="mt-1.5 w-full [&_select]:h-10 [&_select]:rounded-xl [&_select]:bg-white"
+              >
+                <NativeSelectOption value="high">大事</NativeSelectOption>
+                <NativeSelectOption value="medium">通常</NativeSelectOption>
+                <NativeSelectOption value="low">
+                  余裕があれば
+                </NativeSelectOption>
+              </NativeSelect>
+            </label>
+          </div>
+          <Button
+            onClick={saveWeeklyTask}
+            disabled={!weeklyTitle.trim()}
+            className="h-11 rounded-2xl bg-ink font-bold"
+          >
+            <Plus /> 今週箱に預ける
+          </Button>
+          <div className="border-t border-ink/8 pt-4">
+            <p className="mb-2 text-xs font-bold text-ink/45">
+              今週の残り {weeklyTasks.length}件
+            </p>
+            {weeklyTasks.length > 0 ? (
+              <div className="max-h-56 space-y-2 overflow-auto">
+                {weeklyTasks.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center gap-2 rounded-xl bg-white px-3 py-2.5"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs font-semibold">
+                        {item.title}
+                      </span>
+                      <span className="mt-0.5 block text-[9px] text-ink/38">
+                        {item.duration}分・
+                        {item.priority === 'high'
+                          ? '大事'
+                          : item.priority === 'low'
+                            ? '余裕があれば'
+                            : '通常'}
+                      </span>
+                    </span>
+                    <button
+                      onClick={() => moveWeeklyTaskToToday(item)}
+                      className="shrink-0 rounded-full bg-mint-soft px-3 py-1.5 text-[10px] font-bold text-mint-dark transition hover:bg-mint/20"
+                    >
+                      今日へ
+                    </button>
+                    <button
+                      aria-label={`${item.title}を削除`}
+                      onClick={() => deleteWeeklyTask(item)}
+                      className="grid size-7 shrink-0 place-items-center rounded-full text-ink/28 hover:bg-coral-soft hover:text-coral"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="rounded-xl bg-white/55 px-3 py-6 text-center text-[11px] text-ink/38">
+                今週箱は空です
+              </p>
+            )}
+          </div>
         </DialogContent>
       </Dialog>
       <Dialog open={isRoutineOpen} onOpenChange={setIsRoutineOpen}>

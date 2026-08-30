@@ -4,6 +4,7 @@ import {
   getPlannerDb,
   type PlannerItemRow,
   type PlannerSettingsRow,
+  type WeeklyTaskRow,
 } from '@/lib/planner-db';
 
 export const runtime = 'edge';
@@ -52,49 +53,68 @@ function sanitizePlanTasks(value: unknown) {
         status,
         shortened: Boolean(task.shortened),
         tomorrow: Boolean(task.tomorrow),
+        flexible: Boolean(task.flexible),
+        ...(Number.isFinite(Number(task.windowStart))
+          ? { windowStart: Number(task.windowStart) }
+          : {}),
+        ...(Number.isFinite(Number(task.windowEnd))
+          ? { windowEnd: Number(task.windowEnd) }
+          : {}),
+        ...(asText(task.changeReason)
+          ? { changeReason: asText(task.changeReason).slice(0, 300) }
+          : {}),
       },
     ];
   });
 }
 
-async function readPlanner(planDate = '', previousDate = '') {
+async function readPlanner(planDate = '', previousDate = '', weekKey = '') {
   const db = getPlannerDb();
   await ensurePlannerSchema(db);
-  const [itemsResult, settings, dailyPlan, previousPlan] = await Promise.all([
-    db
-      .prepare(`SELECT id, title, duration, priority, fixed_start, recurrence, recurrence_days,
+  const [itemsResult, settings, dailyPlan, previousPlan, weeklyResult] =
+    await Promise.all([
+      db
+        .prepare(`SELECT id, title, duration, priority, fixed_start, recurrence, recurrence_days,
       favorite, use_count, last_used_at
       FROM planner_items
       ORDER BY favorite DESC, use_count DESC, last_used_at DESC
       LIMIT 20`)
-      .all<PlannerItemRow>(),
-    db
-      .prepare(
-        'SELECT id, day_start, day_end FROM planner_settings WHERE id = 1',
-      )
-      .first<PlannerSettingsRow>(),
-    planDate
-      ? db
-          .prepare(
-            'SELECT plan_date, tasks_json, input_text, updated_at FROM daily_plans WHERE plan_date = ?',
-          )
-          .bind(planDate)
-          .first<DailyPlanRow>()
-      : Promise.resolve(null),
-    previousDate
-      ? db
-          .prepare(
-            'SELECT plan_date, tasks_json, input_text, updated_at FROM daily_plans WHERE plan_date = ?',
-          )
-          .bind(previousDate)
-          .first<DailyPlanRow>()
-      : Promise.resolve(null),
-  ]);
+        .all<PlannerItemRow>(),
+      db
+        .prepare(
+          'SELECT id, day_start, day_end FROM planner_settings WHERE id = 1',
+        )
+        .first<PlannerSettingsRow>(),
+      planDate
+        ? db
+            .prepare(
+              'SELECT plan_date, tasks_json, input_text, updated_at FROM daily_plans WHERE plan_date = ?',
+            )
+            .bind(planDate)
+            .first<DailyPlanRow>()
+        : Promise.resolve(null),
+      previousDate
+        ? db
+            .prepare(
+              'SELECT plan_date, tasks_json, input_text, updated_at FROM daily_plans WHERE plan_date = ?',
+            )
+            .bind(previousDate)
+            .first<DailyPlanRow>()
+        : Promise.resolve(null),
+      weekKey
+        ? db
+            .prepare(`SELECT id, week_key, title, duration, priority, created_at
+              FROM weekly_tasks WHERE week_key = ? ORDER BY created_at DESC, id DESC`)
+            .bind(weekKey)
+            .all<WeeklyTaskRow>()
+        : Promise.resolve({ results: [] as WeeklyTaskRow[] }),
+    ]);
   return {
     items: itemsResult.results,
     settings: settings ?? { id: 1, day_start: 510, day_end: 1290 },
     daily_plan: dailyPlan ?? null,
     previous_plan: previousPlan ?? null,
+    weekly_tasks: weeklyResult.results,
   };
 }
 
@@ -104,7 +124,10 @@ export async function GET(request: Request) {
     const previousDate = asPlanDate(
       new URL(request.url).searchParams.get('previousDate'),
     );
-    return Response.json(await readPlanner(planDate, previousDate));
+    const weekKey = asPlanDate(
+      new URL(request.url).searchParams.get('weekKey'),
+    );
+    return Response.json(await readPlanner(planDate, previousDate, weekKey));
   } catch (error) {
     return Response.json(
       {
@@ -125,7 +148,31 @@ export async function POST(request: Request) {
     await ensurePlannerSchema(db);
     const planDate = asPlanDate(body.date);
 
-    if (body.action === 'save_plan') {
+    if (body.action === 'save_weekly_task') {
+      const weekKey = asPlanDate(body.weekKey);
+      const title = asText(body.title).trim().slice(0, 200);
+      if (!weekKey || !title) {
+        return Response.json(
+          { error: '今週の予定を入力してください' },
+          { status: 400 },
+        );
+      }
+      const duration = Math.max(5, Math.min(720, Number(body.duration) || 45));
+      const priority = ['high', 'medium', 'low'].includes(String(body.priority))
+        ? String(body.priority)
+        : 'medium';
+      await db
+        .prepare(`INSERT INTO weekly_tasks
+          (week_key, title, duration, priority, created_at)
+          VALUES (?, ?, ?, ?, datetime('now'))`)
+        .bind(weekKey, title, duration, priority)
+        .run();
+    } else if (body.action === 'delete_weekly_task') {
+      await db
+        .prepare('DELETE FROM weekly_tasks WHERE id = ?')
+        .bind(Number(body.id))
+        .run();
+    } else if (body.action === 'save_plan') {
       if (!planDate) {
         return Response.json(
           { error: '日付が正しくありません' },
@@ -258,7 +305,9 @@ export async function POST(request: Request) {
       return Response.json({ error: '未対応の操作です' }, { status: 400 });
     }
 
-    return Response.json(await readPlanner(planDate));
+    return Response.json(
+      await readPlanner(planDate, '', asPlanDate(body.weekKey)),
+    );
   } catch (error) {
     return Response.json(
       {
