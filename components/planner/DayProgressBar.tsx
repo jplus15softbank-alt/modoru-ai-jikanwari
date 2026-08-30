@@ -4,14 +4,16 @@ import { Progress } from '@/components/ui/progress';
 
 export function DayProgressBar({
   completed,
+  skipped,
   total,
   progress,
 }: {
   completed: number;
+  skipped: number;
   total: number;
   progress: number;
 }) {
-  const remaining = Math.max(0, total - completed);
+  const remaining = Math.max(0, total - completed - skipped);
   return (
     <div className="rounded-2xl border border-ink/7 bg-surface px-4 py-3.5">
       <div className="flex items-center justify-between">
@@ -31,6 +33,11 @@ export function DayProgressBar({
         <span>
           残り <strong className="text-ink">{remaining}</strong>
         </span>
+        {skipped > 0 && (
+          <span>
+            スキップ <strong className="text-ink">{skipped}</strong>
+          </span>
+        )}
       </div>
     </div>
   );

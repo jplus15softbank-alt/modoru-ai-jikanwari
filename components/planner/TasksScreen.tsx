@@ -7,6 +7,7 @@ import {
   Pencil,
   Plus,
   Repeat2,
+  SkipForward,
   Star,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -24,12 +25,14 @@ function TaskRow({
   onEdit: () => void;
   onFavorite: () => void;
 }) {
-  const done = task.status !== 'todo';
+  const done = task.status === 'done';
+  const skipped = task.status === 'skipped';
   return (
     <div
       className={cn(
         'flex min-h-11 items-center gap-3 rounded-2xl border border-ink/7 bg-surface px-3.5 py-3',
         done && 'opacity-55',
+        skipped && 'border-dashed bg-ink/[0.025] opacity-65',
       )}
     >
       <span className="w-11 shrink-0 font-mono text-[11px] text-ink/45">
@@ -40,11 +43,17 @@ function TaskRow({
           <span
             className={cn(
               'truncate text-[13px] font-semibold text-ink',
-              done && 'line-through',
+              (done || skipped) && 'line-through',
+              skipped && 'decoration-dashed',
             )}
           >
             {task.title}
           </span>
+          {skipped && (
+            <span className="flex shrink-0 items-center gap-1 rounded-full bg-ink/8 px-1.5 py-0.5 text-[9px] font-bold text-ink/55">
+              <SkipForward className="size-2.5" /> スキップ
+            </span>
+          )}
           {task.fixed && <Lock className="size-3 shrink-0 text-ink/30" />}
         </span>
         <span className="mt-0.5 block text-[10px] text-text-muted">
@@ -100,7 +109,8 @@ export function TasksScreen({
     (task) => task.status === 'todo' && !task.tomorrow,
   );
   const tomorrowTasks = tasks.filter((task) => task.tomorrow);
-  const completedTasks = tasks.filter((task) => task.status !== 'todo');
+  const completedTasks = tasks.filter((task) => task.status === 'done');
+  const skippedTasks = tasks.filter((task) => task.status === 'skipped');
 
   return (
     <div className="mx-auto max-w-[640px] px-4 pb-28 pt-6 sm:px-6">
@@ -199,6 +209,25 @@ export function TasksScreen({
           </h2>
           <div className="mt-2.5 space-y-2">
             {completedTasks.map((task) => (
+              <TaskRow
+                key={task.id}
+                task={task}
+                favorite={favoriteTitles.has(task.title)}
+                onEdit={() => onEdit(task)}
+                onFavorite={() => onFavorite(task)}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {skippedTasks.length > 0 && (
+        <section className="mt-7">
+          <h2 className="px-1 text-[12px] font-bold text-text-muted">
+            スキップ {skippedTasks.length}件
+          </h2>
+          <div className="mt-2.5 space-y-2">
+            {skippedTasks.map((task) => (
               <TaskRow
                 key={task.id}
                 task={task}

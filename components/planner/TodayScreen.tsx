@@ -15,6 +15,7 @@ export function TodayScreen({
   planningNow,
   progress,
   completed,
+  skipped,
   total,
   replanChanges,
   tasks,
@@ -31,6 +32,7 @@ export function TodayScreen({
   planningNow: number;
   progress: number;
   completed: number;
+  skipped: number;
   total: number;
   replanChanges: Task[];
   tasks: Task[];
@@ -42,7 +44,12 @@ export function TodayScreen({
   onOpenReschedule: () => void;
   onOpenQuickAdd: () => void;
 }) {
-  const upcoming = tasks.filter((task) => task.id !== activeTask?.id);
+  const currentTaskId =
+    activeTask &&
+    planningNow >= activeTask.start &&
+    planningNow < activeTask.end
+      ? activeTask.id
+      : undefined;
 
   return (
     <div className="mx-auto max-w-[640px] px-4 pb-28 pt-6 sm:px-6">
@@ -71,6 +78,7 @@ export function TodayScreen({
         <div className="mt-4">
           <DayProgressBar
             completed={completed}
+            skipped={skipped}
             total={total}
             progress={progress}
           />
@@ -86,15 +94,15 @@ export function TodayScreen({
         </div>
       )}
 
-      {upcoming.length > 0 && (
+      {tasks.length > 0 && (
         <section className="mt-6">
           <h2 className="px-1 text-[12px] font-bold text-text-muted">
             今日のタイムライン
           </h2>
           <div className="mt-2 rounded-[20px] border border-ink/8 bg-surface-subtle px-3 py-2 sm:px-4">
             <DayTimeline
-              tasks={upcoming}
-              activeTaskId={activeTask?.id}
+              tasks={tasks}
+              activeTaskId={currentTaskId}
               favoriteTitles={favoriteTitles}
               onEdit={onEdit}
               onFavorite={onFavorite}

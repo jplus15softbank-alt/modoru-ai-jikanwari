@@ -1,6 +1,13 @@
 'use client';
 
-import { Check, Lock, Pencil, RotateCcw, Star } from 'lucide-react';
+import {
+  Check,
+  Lock,
+  Pencil,
+  RotateCcw,
+  SkipForward,
+  Star,
+} from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { toTime } from '@/lib/planner-utils';
 import type { Task } from '@/lib/planner-types';
@@ -55,7 +62,8 @@ export function TimelineItem({
   onFavorite: () => void;
   onOpenNow?: () => void;
 }) {
-  const done = task.status !== 'todo';
+  const done = task.status === 'done';
+  const skipped = task.status === 'skipped';
   return (
     <article
       className={cn(
@@ -79,26 +87,46 @@ export function TimelineItem({
             'mt-1 grid size-4 shrink-0 place-items-center rounded-full border-2',
             done
               ? 'border-mint bg-mint text-white'
-              : active
-                ? 'border-coral bg-coral'
-                : 'border-ink/20 bg-paper',
+              : skipped
+                ? 'border-ink/25 bg-ink/8 text-ink/45'
+                : active
+                  ? 'border-coral bg-coral'
+                  : 'border-ink/20 bg-paper',
           )}
         >
           {done && <Check className="size-2.5" />}
+          {skipped && <SkipForward className="size-2.5" />}
         </span>
         {!isLast && <span className="w-px flex-1 bg-ink/10" />}
       </div>
-      <div className={cn('min-w-0 pb-3', done && 'opacity-50')}>
+      <div
+        className={cn(
+          'min-w-0 pb-3',
+          done && 'opacity-50',
+          skipped && 'opacity-60',
+        )}
+      >
         <div className="flex items-center gap-2">
           <h3
             className={cn(
               'truncate text-[14px] font-semibold text-ink sm:text-[15px]',
               done && 'line-through',
+              skipped && 'line-through decoration-dashed',
               active && 'font-bold',
             )}
           >
             {task.title}
           </h3>
+          {active && task.status === 'todo' && (
+            <span className="shrink-0 rounded-full bg-coral-soft px-2 py-0.5 text-[9px] font-bold text-coral">
+              取り組み中
+            </span>
+          )}
+          {skipped && (
+            <span className="shrink-0 rounded-full bg-ink/8 px-2 py-0.5 text-[9px] font-bold text-ink/55">
+              スキップ
+            </span>
+          )}
           {task.fixed && (
             <Lock
               className="size-3 shrink-0 text-ink/30"

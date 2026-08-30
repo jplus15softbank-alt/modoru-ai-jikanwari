@@ -49,6 +49,8 @@ import type {
 export default function Home() {
   const planDateRef = useRef(todayKey());
   const settingsRef = useRef(DEFAULT_SETTINGS);
+  const viewBeforeSettingsRef =
+    useRef<Extract<PlannerView, 'today' | 'tasks' | 'plan'>>('today');
   const [input, setInput] = useState('');
   const [priorityChoices, setPriorityChoices] = useState<
     Record<string, Priority>
@@ -256,6 +258,7 @@ export default function Home() {
     [input, priorityChoices, settings],
   );
   const completed = tasks.filter((task) => task.status === 'done').length;
+  const skipped = tasks.filter((task) => task.status === 'skipped').length;
   const progress = tasks.length
     ? Math.round((completed / tasks.length) * 100)
     : 0;
@@ -640,6 +643,28 @@ export default function Home() {
 
   const showChrome = view !== 'now';
 
+  function changeMainView(
+    nextView: Extract<PlannerView, 'today' | 'tasks' | 'plan' | 'settings'>,
+  ) {
+    if (nextView === 'settings' && view !== 'settings') {
+      if (view === 'today' || view === 'tasks' || view === 'plan') {
+        viewBeforeSettingsRef.current = view;
+      }
+    }
+    setView(nextView);
+  }
+
+  function toggleSettings() {
+    if (view === 'settings') {
+      setView(viewBeforeSettingsRef.current);
+      return;
+    }
+    if (view === 'today' || view === 'tasks' || view === 'plan') {
+      viewBeforeSettingsRef.current = view;
+    }
+    setView('settings');
+  }
+
   return (
     <main className="min-h-screen overflow-x-hidden bg-paper text-ink">
       <div className="ambient ambient-one" />
@@ -654,7 +679,12 @@ export default function Home() {
         </p>
       </div>
 
-      {showChrome && <TopBar onOpenSettings={() => setView('settings')} />}
+      {showChrome && (
+        <TopBar
+          settingsOpen={view === 'settings'}
+          onToggleSettings={toggleSettings}
+        />
+      )}
 
       {view === 'today' && (
         <TodayScreen
@@ -663,6 +693,7 @@ export default function Home() {
           planningNow={planningNow}
           progress={progress}
           completed={completed}
+          skipped={skipped}
           total={tasks.length}
           replanChanges={replanChanges}
           tasks={tasks}
@@ -741,7 +772,7 @@ export default function Home() {
       {showChrome && (
         <BottomNavigation
           active={view}
-          onChange={setView}
+          onChange={changeMainView}
           onQuickAdd={() => setIsQuickAddOpen(true)}
         />
       )}
