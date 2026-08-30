@@ -589,7 +589,7 @@ export default function Home() {
     const isCurrentDate = selectedPlanDate === planDateKey(settings);
     const next = parseTasks(
       combined,
-      isCurrentDate ? planningNow : 0,
+      isCurrentDate ? planningNow : settings.dayStart,
       settings,
       overrides,
       durationOverrides,

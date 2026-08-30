@@ -31,7 +31,7 @@ export function dateLabelFromKey(key: string, includeYear = false) {
 export function elapsedMinutesSince(startedAt: string, planningNow: number) {
   const started = new Date(startedAt);
   let startedMinutes = started.getHours() * 60 + started.getMinutes();
-  while (planningNow - startedMinutes > 1440) startedMinutes += 1440;
+  while (planningNow - startedMinutes >= 1440) startedMinutes += 1440;
   while (startedMinutes > planningNow) startedMinutes -= 1440;
   return Math.max(0, planningNow - startedMinutes);
 }
