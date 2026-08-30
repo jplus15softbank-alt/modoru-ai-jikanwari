@@ -1,4 +1,5 @@
 import {
+  type DailyPlanRow,
   ensurePlannerSchema,
   getPlannerDb,
   type PlannerItemRow,
@@ -11,10 +12,55 @@ function asText(value: unknown) {
   return typeof value === 'string' ? value : '';
 }
 
-async function readPlanner() {
+function asPlanDate(value: unknown) {
+  const date = asText(value);
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '';
+}
+
+function sanitizePlanTasks(value: unknown) {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 100).flatMap((entry) => {
+    if (!entry || typeof entry !== 'object') return [];
+    const task = entry as Record<string, unknown>;
+    const title = asText(task.title).trim().slice(0, 200);
+    if (!title) return [];
+    const priority = ['high', 'medium', 'low'].includes(String(task.priority))
+      ? String(task.priority)
+      : 'medium';
+    const status = ['todo', 'done', 'skipped'].includes(String(task.status))
+      ? String(task.status)
+      : 'todo';
+    const duration = Math.max(5, Math.min(720, Number(task.duration) || 45));
+    const originalDuration = Math.max(
+      5,
+      Math.min(720, Number(task.originalDuration) || duration),
+    );
+    const fixedStart = Number.isFinite(Number(task.fixedStart))
+      ? Number(task.fixedStart)
+      : undefined;
+    return [
+      {
+        id: Number(task.id) || 0,
+        title,
+        duration,
+        originalDuration,
+        priority,
+        fixed: Boolean(task.fixed),
+        ...(fixedStart === undefined ? {} : { fixedStart }),
+        start: Math.max(0, Math.min(2879, Number(task.start) || 0)),
+        end: Math.max(0, Math.min(2879, Number(task.end) || duration)),
+        status,
+        shortened: Boolean(task.shortened),
+        tomorrow: Boolean(task.tomorrow),
+      },
+    ];
+  });
+}
+
+async function readPlanner(planDate = '', previousDate = '') {
   const db = getPlannerDb();
   await ensurePlannerSchema(db);
-  const [itemsResult, settings] = await Promise.all([
+  const [itemsResult, settings, dailyPlan, previousPlan] = await Promise.all([
     db
       .prepare(`SELECT id, title, duration, priority, fixed_start, recurrence, recurrence_days,
       favorite, use_count, last_used_at
@@ -27,16 +73,38 @@ async function readPlanner() {
         'SELECT id, day_start, day_end FROM planner_settings WHERE id = 1',
       )
       .first<PlannerSettingsRow>(),
+    planDate
+      ? db
+          .prepare(
+            'SELECT plan_date, tasks_json, input_text, updated_at FROM daily_plans WHERE plan_date = ?',
+          )
+          .bind(planDate)
+          .first<DailyPlanRow>()
+      : Promise.resolve(null),
+    previousDate
+      ? db
+          .prepare(
+            'SELECT plan_date, tasks_json, input_text, updated_at FROM daily_plans WHERE plan_date = ?',
+          )
+          .bind(previousDate)
+          .first<DailyPlanRow>()
+      : Promise.resolve(null),
   ]);
   return {
     items: itemsResult.results,
     settings: settings ?? { id: 1, day_start: 510, day_end: 1290 },
+    daily_plan: dailyPlan ?? null,
+    previous_plan: previousPlan ?? null,
   };
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    return Response.json(await readPlanner());
+    const planDate = asPlanDate(new URL(request.url).searchParams.get('date'));
+    const previousDate = asPlanDate(
+      new URL(request.url).searchParams.get('previousDate'),
+    );
+    return Response.json(await readPlanner(planDate, previousDate));
   } catch (error) {
     return Response.json(
       {
@@ -55,8 +123,27 @@ export async function POST(request: Request) {
     const body = (await request.json()) as Record<string, unknown>;
     const db = getPlannerDb();
     await ensurePlannerSchema(db);
+    const planDate = asPlanDate(body.date);
 
-    if (body.action === 'save_items') {
+    if (body.action === 'save_plan') {
+      if (!planDate) {
+        return Response.json(
+          { error: '日付が正しくありません' },
+          { status: 400 },
+        );
+      }
+      const tasks = sanitizePlanTasks(body.tasks);
+      const inputText = asText(body.inputText).slice(0, 20_000);
+      await db
+        .prepare(`INSERT INTO daily_plans (plan_date, tasks_json, input_text, updated_at)
+        VALUES (?, ?, ?, datetime('now'))
+        ON CONFLICT(plan_date) DO UPDATE SET
+          tasks_json = excluded.tasks_json,
+          input_text = excluded.input_text,
+          updated_at = datetime('now')`)
+        .bind(planDate, JSON.stringify(tasks), inputText)
+        .run();
+    } else if (body.action === 'save_items') {
       const incoming = Array.isArray(body.items)
         ? (body.items as Array<Record<string, unknown>>)
         : [];
@@ -171,7 +258,7 @@ export async function POST(request: Request) {
       return Response.json({ error: '未対応の操作です' }, { status: 400 });
     }
 
-    return Response.json(await readPlanner());
+    return Response.json(await readPlanner(planDate));
   } catch (error) {
     return Response.json(
       {

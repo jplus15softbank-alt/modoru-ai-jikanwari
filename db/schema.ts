@@ -18,3 +18,10 @@ export const plannerSettings = sqliteTable('planner_settings', {
   dayStart: integer('day_start').notNull().default(510),
   dayEnd: integer('day_end').notNull().default(1290),
 });
+
+export const dailyPlans = sqliteTable('daily_plans', {
+  planDate: text('plan_date').primaryKey(),
+  tasksJson: text('tasks_json').notNull().default('[]'),
+  inputText: text('input_text').notNull().default(''),
+  updatedAt: text('updated_at').notNull().default(''),
+});

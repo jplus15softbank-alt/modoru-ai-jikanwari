@@ -88,67 +88,21 @@ type PlannerPayload = {
     use_count: number;
   }>;
   settings: { day_start: number; day_end: number };
+  daily_plan: {
+    plan_date: string;
+    tasks_json: string;
+    input_text: string;
+    updated_at: string;
+  } | null;
+  previous_plan: {
+    plan_date: string;
+    tasks_json: string;
+    input_text: string;
+    updated_at: string;
+  } | null;
 };
 
 const DEFAULT_SETTINGS: PlannerSettings = { dayStart: 510, dayEnd: 1290 };
-const starterTasks: Task[] = [
-  {
-    id: 1,
-    title: '企画書のたたき台',
-    duration: 80,
-    originalDuration: 80,
-    priority: 'high',
-    fixed: false,
-    start: 570,
-    end: 650,
-    status: 'todo',
-  },
-  {
-    id: 2,
-    title: '競合リサーチ',
-    duration: 45,
-    originalDuration: 45,
-    priority: 'high',
-    fixed: false,
-    start: 660,
-    end: 705,
-    status: 'todo',
-  },
-  {
-    id: 3,
-    title: 'チームランチ',
-    duration: 60,
-    originalDuration: 60,
-    priority: 'medium',
-    fixed: true,
-    fixedStart: 750,
-    start: 750,
-    end: 810,
-    status: 'todo',
-  },
-  {
-    id: 4,
-    title: 'メール返信',
-    duration: 25,
-    originalDuration: 25,
-    priority: 'medium',
-    fixed: false,
-    start: 820,
-    end: 845,
-    status: 'todo',
-  },
-  {
-    id: 5,
-    title: '筋トレ',
-    duration: 40,
-    originalDuration: 40,
-    priority: 'low',
-    fixed: false,
-    start: 855,
-    end: 895,
-    status: 'todo',
-  },
-];
 const reasons = [
   { id: 'overslept', label: '寝坊した', note: '今から始め直す', icon: Moon },
   { id: 'overrun', label: '長引いた', note: '遅れを吸収する', icon: Timer },
@@ -173,6 +127,30 @@ const reasons = [
   },
 ] as const;
 const weekdays = ['日', '月', '火', '水', '木', '金', '土'];
+
+function dateKey(date: Date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function todayKey() {
+  return dateKey(new Date());
+}
+
+function previousPlanKey(planDate: string) {
+  const [year, month, day] = planDate.split('-').map(Number);
+  const date = new Date(year, month - 1, day);
+  date.setDate(date.getDate() - 1);
+  return dateKey(date);
+}
+
+function planDateKey(settings: PlannerSettings) {
+  const now = new Date();
+  const minutes = now.getHours() * 60 + now.getMinutes();
+  if (settings.dayEnd > 1440 && minutes < settings.dayEnd - 1440) {
+    now.setDate(now.getDate() - 1);
+  }
+  return dateKey(now);
+}
 
 function toTime(total: number) {
   const normalized = ((total % 1440) + 1440) % 1440;
@@ -537,11 +515,15 @@ function TaskCard({
 
 export default function Home() {
   const scheduleRef = useRef<HTMLElement>(null);
+  const planDateRef = useRef(todayKey());
+  const settingsRef = useRef(DEFAULT_SETTINGS);
   const [input, setInput] = useState('');
   const [priorityChoices, setPriorityChoices] = useState<
     Record<string, Priority>
   >({});
-  const [tasks, setTasks] = useState<Task[]>(starterTasks);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [carryoverTasks, setCarryoverTasks] = useState<Task[]>([]);
+  const [isPlanLoaded, setIsPlanLoaded] = useState(false);
   const [savedItems, setSavedItems] = useState<SavedItem[]>([]);
   const [settings, setSettings] = useState<PlannerSettings>(DEFAULT_SETTINGS);
   const [view, setView] = useState<'plan' | 'now'>('plan');
@@ -573,9 +555,12 @@ export default function Home() {
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [settingsSaveMessage, setSettingsSaveMessage] = useState('');
 
-  async function loadPlanner() {
+  async function loadPlanner({ restorePlan = true } = {}) {
     try {
-      const response = await fetch('/api/planner', { cache: 'no-store' });
+      const response = await fetch(
+        `/api/planner?date=${encodeURIComponent(planDateRef.current)}&previousDate=${encodeURIComponent(previousPlanKey(planDateRef.current))}`,
+        { cache: 'no-store' },
+      );
       if (!response.ok) return;
       const data = (await response.json()) as PlannerPayload;
       setSavedItems(
@@ -598,10 +583,47 @@ export default function Home() {
         dayEnd: data.settings.day_end,
       };
       setSettings(nextSettings);
+      settingsRef.current = nextSettings;
       setSettingsStart(toTime(nextSettings.dayStart));
       setSettingsEnd(toTime(nextSettings.dayEnd));
+      if (restorePlan) {
+        const resolvedPlanDate = planDateKey(nextSettings);
+        if (resolvedPlanDate !== planDateRef.current) {
+          planDateRef.current = resolvedPlanDate;
+          await loadPlanner();
+          return;
+        }
+        const restoredTasks = data.daily_plan
+          ? (JSON.parse(data.daily_plan.tasks_json) as unknown)
+          : [];
+        const validTasks = Array.isArray(restoredTasks)
+          ? (restoredTasks as Task[])
+          : [];
+        const previousTasks = data.previous_plan
+          ? (JSON.parse(data.previous_plan.tasks_json) as unknown)
+          : [];
+        const unfinishedPreviousTasks = Array.isArray(previousTasks)
+          ? (previousTasks as Task[]).filter(
+              (task) => task.status === 'todo' || task.tomorrow,
+            )
+          : [];
+        setTasks(validTasks);
+        setCarryoverTasks(
+          validTasks.length === 0 ? unfinishedPreviousTasks : [],
+        );
+        setInput(data.daily_plan?.input_text ?? '');
+        setUndoSnapshot(null);
+        setView('plan');
+        setNotice(
+          validTasks.length > 0
+            ? '保存していた今日の時間割を復元しました'
+            : '今日やることを書いて、時間割をつくりましょう',
+        );
+      }
     } catch {
       /* 保存なしでも時間割は利用可能 */
+    } finally {
+      if (restorePlan) setIsPlanLoaded(true);
     }
   }
   async function postPlanner(body: Record<string, unknown>) {
@@ -611,12 +633,38 @@ export default function Home() {
       body: JSON.stringify(body),
     });
     if (!response.ok) throw new Error('save failed');
-    await loadPlanner();
+    await loadPlanner({ restorePlan: false });
+  }
+  function saveTodayPlan(nextTasks: Task[], nextInput = input) {
+    void fetch('/api/planner', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'save_plan',
+        date: planDateRef.current,
+        tasks: nextTasks,
+        inputText: nextInput,
+      }),
+    })
+      .then((response) => {
+        if (!response.ok) throw new Error('save failed');
+      })
+      .catch(() =>
+        setNotice(
+          '時間割を保存できませんでした。通信を確認してもう一度操作してください',
+        ),
+      );
   }
   useEffect(() => {
     const update = () => {
       const date = new Date();
       setMinutesNow(date.getHours() * 60 + date.getMinutes());
+      const nextPlanDate = planDateKey(settingsRef.current);
+      if (nextPlanDate !== planDateRef.current) {
+        planDateRef.current = nextPlanDate;
+        setIsPlanLoaded(false);
+        void loadPlanner();
+      }
     };
     const initialLoad = window.setTimeout(() => void loadPlanner(), 0);
     const timer = window.setInterval(update, 60_000);
@@ -679,7 +727,9 @@ export default function Home() {
   }
   function undo() {
     if (!undoSnapshot) return;
-    setTasks(cloneTasks(undoSnapshot));
+    const restored = cloneTasks(undoSnapshot);
+    setTasks(restored);
+    saveTodayPlan(restored);
     setUndoSnapshot(null);
     setNotice('直前の操作を取り消して、元の時間割に戻しました');
   }
@@ -690,6 +740,22 @@ export default function Home() {
         : savedLine(item),
     );
     setNotice(`「${item.title}」を入力欄に追加しました`);
+  }
+  function carryOverYesterday() {
+    const lines = carryoverTasks
+      .map((task) => `${task.title} ${task.originalDuration}分`)
+      .join('\n');
+    setInput((current) => [current.trim(), lines].filter(Boolean).join('\n'));
+    setPriorityChoices((current) => ({
+      ...current,
+      ...Object.fromEntries(
+        carryoverTasks.map((task) => [task.title, task.priority]),
+      ),
+    }));
+    setNotice(
+      `昨日の未完了${carryoverTasks.length}件を、今日やることに追加しました`,
+    );
+    setCarryoverTasks([]);
   }
   function deleteSavedItem(item: SavedItem) {
     setSavedItems((current) =>
@@ -744,6 +810,7 @@ export default function Home() {
       (task) => task.status === 'done',
     ).length;
     setTasks(next);
+    saveTodayPlan(next, input.trim());
     returnToSchedule();
     setUndoSnapshot(null);
     setNotice(
@@ -764,65 +831,67 @@ export default function Home() {
   function completeCurrent() {
     if (!activeTask) return;
     remember(`「${activeTask.title}」の完了を取り消せます`);
-    setTasks((current) =>
-      current.map((task) =>
-        task.id === activeTask.id ? { ...task, status: 'done' } : task,
-      ),
+    const next = tasks.map((task) =>
+      task.id === activeTask.id
+        ? { ...task, status: 'done' as TaskStatus }
+        : task,
     );
+    setTasks(next);
+    saveTodayPlan(next);
     setNotice('完了、おつかれさま。間違いなら下のボタンで戻せます');
   }
   function extendCurrent() {
     if (!activeTask) return;
     remember(`「${activeTask.title}」の15分延長を取り消せます`);
-    setTasks((current) =>
-      buildSchedule(
-        current.map((task) =>
-          task.id === activeTask.id
-            ? {
-                ...task,
-                duration: task.duration + 15,
-                originalDuration: task.originalDuration + 15,
-                end: task.end + 15,
-              }
-            : task,
-        ),
-        planningNow,
-        undefined,
-        settings.dayStart,
-        settings.dayEnd,
+    const next = buildSchedule(
+      tasks.map((task) =>
+        task.id === activeTask.id
+          ? {
+              ...task,
+              duration: task.duration + 15,
+              originalDuration: task.originalDuration + 15,
+              end: task.end + 15,
+            }
+          : task,
       ),
+      planningNow,
+      undefined,
+      settings.dayStart,
+      settings.dayEnd,
     );
+    setTasks(next);
+    saveTodayPlan(next);
     setNotice('15分延長しました。間違いなら下のボタンで戻せます');
   }
   function skipCurrent() {
     if (!activeTask) return;
     remember(`「${activeTask.title}」のスキップを取り消せます`);
-    setTasks((current) =>
-      buildSchedule(
-        current.map((task) =>
-          task.id === activeTask.id
-            ? { ...task, status: 'skipped' as TaskStatus }
-            : task,
-        ),
-        planningNow,
-        undefined,
-        settings.dayStart,
-        settings.dayEnd,
+    const next = buildSchedule(
+      tasks.map((task) =>
+        task.id === activeTask.id
+          ? { ...task, status: 'skipped' as TaskStatus }
+          : task,
       ),
+      planningNow,
+      undefined,
+      settings.dayStart,
+      settings.dayEnd,
     );
+    setTasks(next);
+    saveTodayPlan(next);
     setNotice('スキップしました。間違いなら下のボタンで戻せます');
   }
   function applyReplan() {
     remember('時間割の組み直しを取り消せます');
-    setTasks((current) =>
-      buildSchedule(
-        current,
-        planningNow,
-        selectedReason ?? undefined,
-        settings.dayStart,
-        settings.dayEnd,
-      ),
+    const next = buildSchedule(
+      tasks,
+      planningNow,
+      selectedReason ?? undefined,
+      settings.dayStart,
+      settings.dayEnd,
     );
+    setTasks(next);
+    saveTodayPlan(next);
     setNotice('大事な予定を残し、入り切らない分は明日へ送りました');
     setIsReplanOpen(false);
     setSelectedReason(null);
@@ -839,24 +908,24 @@ export default function Home() {
       Math.min(720, Number(editDuration) || editingTask.originalDuration),
     );
     remember(`「${editingTask.title}」の時間変更を取り消せます`);
-    setTasks((current) =>
-      buildSchedule(
-        current.map((task) =>
-          task.id === editingTask.id
-            ? {
-                ...task,
-                duration,
-                originalDuration: duration,
-                end: task.start + duration,
-              }
-            : task,
-        ),
-        planningNow,
-        undefined,
-        settings.dayStart,
-        settings.dayEnd,
+    const next = buildSchedule(
+      tasks.map((task) =>
+        task.id === editingTask.id
+          ? {
+              ...task,
+              duration,
+              originalDuration: duration,
+              end: task.start + duration,
+            }
+          : task,
       ),
+      planningNow,
+      undefined,
+      settings.dayStart,
+      settings.dayEnd,
     );
+    setTasks(next);
+    saveTodayPlan(next);
     setNotice(
       `「${editingTask.title}」を${duration}分にして、後ろを調整しました`,
     );
@@ -932,6 +1001,7 @@ export default function Home() {
     try {
       await postPlanner({ action: 'save_settings', dayStart, dayEnd });
       setSettings({ dayStart, dayEnd });
+      settingsRef.current = { dayStart, dayEnd };
       setSettingsSaveMessage(
         `保存しました：${toTime(dayStart)}〜${toTime(dayEnd)}${dayEnd > 1440 ? '（翌日）' : ''}`,
       );
@@ -983,11 +1053,13 @@ export default function Home() {
             </button>
             <button
               onClick={openNow}
+              disabled={!activeTask}
               className={cn(
                 'flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition',
                 view === 'now'
                   ? 'bg-ink text-white shadow-sm'
                   : 'text-ink/50 hover:text-ink',
+                !activeTask && 'cursor-not-allowed opacity-35',
               )}
             >
               <span
@@ -1002,6 +1074,7 @@ export default function Home() {
           <Button
             variant="outline"
             onClick={() => setIsReplanOpen(true)}
+            disabled={tasks.length === 0}
             className="h-9 rounded-full border-coral/25 bg-coral-soft px-3 text-xs font-bold text-coral hover:bg-coral/15 sm:px-4"
           >
             <RotateCcw />
@@ -1045,6 +1118,30 @@ export default function Home() {
 企画書のたたき台 80分
 テニス21:00〜22:00`}
               />
+              {carryoverTasks.length > 0 && (
+                <div className="mt-3 rounded-2xl border border-sun/30 bg-sun/10 p-3">
+                  <p className="text-[11px] font-bold text-ink/70">
+                    昨日の未完了が{carryoverTasks.length}件あります
+                  </p>
+                  <p className="mt-1 text-[10px] leading-4 text-ink/42">
+                    必要な分だけ、今日の予定として組み直せます。
+                  </p>
+                  <div className="mt-2.5 flex flex-wrap gap-2">
+                    <button
+                      onClick={carryOverYesterday}
+                      className="rounded-full bg-ink px-3 py-1.5 text-[10px] font-bold text-white transition hover:bg-ink/85"
+                    >
+                      今日に持ってくる
+                    </button>
+                    <button
+                      onClick={() => setCarryoverTasks([])}
+                      className="rounded-full px-3 py-1.5 text-[10px] font-semibold text-ink/42 transition hover:bg-white hover:text-ink"
+                    >
+                      今回は入れない
+                    </button>
+                  </div>
+                </div>
+              )}
               {draftTasks.length > 0 && (
                 <div className="mt-3 rounded-2xl border border-ink/7 bg-paper/60 p-2.5">
                   <div className="mb-2 flex items-center justify-between px-1">
@@ -1212,9 +1309,17 @@ export default function Home() {
                 <div className="flex items-center gap-2 text-xs font-semibold text-ink/45">
                   <Calendar className="size-3.5" /> {dateLabel()}
                 </div>
-                <h2 className="mt-1.5 text-xl font-bold tracking-[-0.025em]">
-                  今日の時間割
-                </h2>
+                <div className="mt-1.5 flex items-center gap-2">
+                  <h2 className="text-xl font-bold tracking-[-0.025em]">
+                    今日の時間割
+                  </h2>
+                  <Badge
+                    variant="outline"
+                    className="h-5 border-mint/20 bg-mint-soft text-[9px] text-mint-dark"
+                  >
+                    自動保存
+                  </Badge>
+                </div>
               </div>
               <div className="rounded-2xl bg-white px-3 py-2 text-right shadow-sm ring-1 ring-ink/5">
                 <p className="font-mono text-base font-bold">
@@ -1249,6 +1354,21 @@ export default function Home() {
               </div>
             </div>
             <div className="space-y-2.5">
+              {tasks.length === 0 && (
+                <div className="rounded-[22px] border border-dashed border-ink/12 bg-white/55 px-5 py-12 text-center">
+                  <Sparkles className="mx-auto size-6 text-coral/70" />
+                  <p className="mt-3 text-sm font-bold">
+                    {isPlanLoaded
+                      ? '今日の時間割はまだありません'
+                      : '今日の時間割を確認しています'}
+                  </p>
+                  <p className="mt-1.5 text-[11px] leading-5 text-ink/42">
+                    {isPlanLoaded
+                      ? '「今日やること」に入力して、時間割をつくってください。'
+                      : '少しだけお待ちください。'}
+                  </p>
+                </div>
+              )}
               {tasks.map((task) => {
                 const saved = savedItems.find(
                   (item) => item.title === task.title,
@@ -1268,7 +1388,8 @@ export default function Home() {
             </div>
             <button
               onClick={() => setIsReplanOpen(true)}
-              className="mt-3 flex w-full items-center justify-between rounded-2xl border border-dashed border-coral/30 bg-white/40 px-4 py-3 text-left transition hover:border-coral/60 hover:bg-coral-soft"
+              disabled={tasks.length === 0}
+              className="mt-3 flex w-full items-center justify-between rounded-2xl border border-dashed border-coral/30 bg-white/40 px-4 py-3 text-left transition hover:border-coral/60 hover:bg-coral-soft disabled:cursor-not-allowed disabled:opacity-40"
             >
               <span>
                 <strong className="block text-xs text-coral">

@@ -19,6 +19,13 @@ export type PlannerSettingsRow = {
   day_end: number;
 };
 
+export type DailyPlanRow = {
+  plan_date: string;
+  tasks_json: string;
+  input_text: string;
+  updated_at: string;
+};
+
 export function getPlannerDb() {
   return (env as unknown as { DB: D1Database }).DB;
 }
@@ -42,6 +49,14 @@ export async function ensurePlannerSchema(db: D1Database) {
       day_start INTEGER NOT NULL DEFAULT 510,
       day_end INTEGER NOT NULL DEFAULT 1290
     )`),
-    db.prepare('INSERT OR IGNORE INTO planner_settings (id, day_start, day_end) VALUES (1, 510, 1290)'),
+    db.prepare(`CREATE TABLE IF NOT EXISTS daily_plans (
+      plan_date TEXT PRIMARY KEY,
+      tasks_json TEXT NOT NULL DEFAULT '[]',
+      input_text TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT ''
+    )`),
+    db.prepare(
+      'INSERT OR IGNORE INTO planner_settings (id, day_start, day_end) VALUES (1, 510, 1290)',
+    ),
   ]);
 }
