@@ -69,9 +69,9 @@ export function QuickAddSheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="bottom"
-        className="max-h-[88vh] gap-0 overflow-y-auto rounded-t-[26px] border-ink/8 bg-paper p-0"
+        className="h-[min(88dvh,760px)] max-h-[88dvh] gap-0 overflow-hidden overscroll-contain rounded-t-[26px] border-ink/8 bg-paper p-0"
       >
-        <SheetHeader className="gap-1 px-5 pb-1 pt-5">
+        <SheetHeader className="shrink-0 gap-1 px-5 pb-1 pt-5">
           <SheetTitle className="text-xl font-bold tracking-[-0.02em] text-ink">
             何をする？
           </SheetTitle>
@@ -79,7 +79,7 @@ export function QuickAddSheet({
             自然な言葉でOK。「明日18時からジム 1時間」のように書けます。
           </SheetDescription>
         </SheetHeader>
-        <div className="px-5 pb-6">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-4">
           <Textarea
             id="quick-add-input"
             value={input}
@@ -184,6 +184,8 @@ export function QuickAddSheet({
 
           <button
             onClick={() => setShowDetails((current) => !current)}
+            aria-expanded={showDetails}
+            aria-controls="quick-add-details"
             className="mt-3 flex items-center gap-1.5 text-[11px] font-semibold text-ink/45 transition hover:text-ink"
           >
             <ChevronDown
@@ -193,7 +195,7 @@ export function QuickAddSheet({
           </button>
 
           {showDetails && (
-            <div className="mt-2 space-y-2">
+            <div id="quick-add-details" className="mt-2 space-y-2">
               {quickItems.length > 0 && (
                 <div>
                   <p className="mb-2 text-[10px] font-bold text-ink/38">
@@ -267,9 +269,11 @@ export function QuickAddSheet({
           <p className="mt-3 text-[10px] leading-4 text-ink/38">
             「絶対12時」は固定、「昼ごろならいつでも」は柔軟に配置します
           </p>
+        </div>
+        <div className="shrink-0 border-t border-ink/7 bg-paper px-5 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-3">
           <button
             onClick={onGenerate}
-            className="mt-3 flex h-12 w-full items-center justify-center gap-1.5 rounded-[14px] bg-ink text-[14px] font-bold text-white shadow-lg shadow-ink/10 transition hover:bg-ink/88 active:translate-y-px"
+            className="flex h-12 w-full items-center justify-center gap-1.5 rounded-[14px] bg-ink text-[14px] font-bold text-white shadow-lg shadow-ink/10 transition hover:bg-ink/88 active:translate-y-px"
           >
             <Sparkles className="size-4" /> 追加する
           </button>

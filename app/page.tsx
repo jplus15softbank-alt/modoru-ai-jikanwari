@@ -779,7 +779,7 @@ export default function Home() {
 
       {undoSnapshot && (
         <div
-          className={`fixed left-1/2 z-[80] flex w-[calc(100%-1.5rem)] max-w-[520px] -translate-x-1/2 items-center gap-2 overflow-hidden rounded-2xl border border-white/15 bg-ink px-3 py-3 text-white shadow-[0_18px_60px_rgba(27,39,45,0.34)] sm:gap-3 sm:px-4 ${showChrome ? 'bottom-[76px] sm:bottom-5' : 'bottom-3 sm:bottom-5'}`}
+          className={`pointer-events-none fixed left-1/2 z-30 flex w-[calc(100%-1.5rem)] max-w-[520px] -translate-x-1/2 items-center gap-2 overflow-hidden rounded-2xl border border-white/15 bg-ink px-3 py-3 text-white shadow-[0_18px_60px_rgba(27,39,45,0.34)] sm:gap-3 sm:px-4 ${showChrome ? 'bottom-[calc(5.75rem+env(safe-area-inset-bottom))]' : 'bottom-3 sm:bottom-5'}`}
         >
           <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-white/10">
             <Undo2 className="size-4 text-mint" />
@@ -789,7 +789,7 @@ export default function Home() {
           </p>
           <Button
             onClick={undo}
-            className="h-9 shrink-0 rounded-xl bg-white px-3 text-xs font-bold text-ink hover:bg-paper"
+            className="pointer-events-auto h-9 shrink-0 rounded-xl bg-white px-3 text-xs font-bold text-ink hover:bg-paper"
           >
             <Undo2 className="size-3.5" /> 元に戻す
           </Button>
