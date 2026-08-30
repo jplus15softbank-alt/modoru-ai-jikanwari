@@ -91,11 +91,6 @@ type PlannerPayload = {
 };
 
 const DEFAULT_SETTINGS: PlannerSettings = { dayStart: 510, dayEnd: 1290 };
-const starterText = `企画書のたたき台 80分
-競合リサーチ 45分
-12:30 チームランチ 60分 固定
-メール返信 25分
-筋トレ 40分`;
 const starterTasks: Task[] = [
   {
     id: 1,
@@ -453,16 +448,16 @@ function TaskCard({
         <button
           aria-label={`${task.title}をNOW画面で開く`}
           onClick={onOpenNow}
-          className="absolute inset-0 z-0 rounded-2xl"
+          className="absolute inset-0 z-10 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-coral/50 focus-visible:ring-offset-2"
         />
       )}
-      <div className="pointer-events-none relative z-[1] font-mono text-[12px] leading-tight text-ink/55 sm:text-[13px]">
+      <div className="pointer-events-none relative z-20 font-mono text-[12px] leading-tight text-ink/55 sm:text-[13px]">
         <strong className="block text-[14px] font-semibold text-ink sm:text-[15px]">
           {task.tomorrow ? '明日' : toTime(task.start)}
         </strong>
         <span>{task.tomorrow ? toTime(task.start) : toTime(task.end)}</span>
       </div>
-      <div className="pointer-events-none relative z-[1] min-w-0">
+      <div className="pointer-events-none relative z-20 min-w-0">
         <div className="flex flex-wrap items-center gap-2">
           <h3
             className={cn(
@@ -493,14 +488,14 @@ function TaskCard({
           <span>{priorityLabel}</span>
         </p>
       </div>
-      <div className="relative z-10 flex items-center gap-0.5">
+      <div className="pointer-events-none relative z-20 flex items-center gap-0.5">
         <button
           aria-label="所要時間を編集"
           onClick={(event) => {
             event.stopPropagation();
             onEdit();
           }}
-          className="grid size-7 place-items-center rounded-full text-ink/28 transition hover:bg-ink/5 hover:text-ink"
+          className="pointer-events-auto grid size-7 place-items-center rounded-full text-ink/28 transition hover:bg-ink/5 hover:text-ink"
         >
           <Pencil className="size-3.5" />
         </button>
@@ -511,7 +506,7 @@ function TaskCard({
             onFavorite();
           }}
           className={cn(
-            'grid size-7 place-items-center rounded-full transition hover:bg-sun/15',
+            'pointer-events-auto grid size-7 place-items-center rounded-full transition hover:bg-sun/15',
             favorite ? 'text-sun-dark' : 'text-ink/25 hover:text-sun-dark',
           )}
         >
@@ -542,10 +537,10 @@ function TaskCard({
 
 export default function Home() {
   const scheduleRef = useRef<HTMLElement>(null);
-  const [input, setInput] = useState(starterText);
+  const [input, setInput] = useState('');
   const [priorityChoices, setPriorityChoices] = useState<
     Record<string, Priority>
-  >({ 企画書のたたき台: 'high', 競合リサーチ: 'high', 筋トレ: 'low' });
+  >({});
   const [tasks, setTasks] = useState<Task[]>(starterTasks);
   const [savedItems, setSavedItems] = useState<SavedItem[]>([]);
   const [settings, setSettings] = useState<PlannerSettings>(DEFAULT_SETTINGS);
@@ -697,9 +692,26 @@ export default function Home() {
     setNotice(`「${item.title}」を入力欄に追加しました`);
   }
   function deleteSavedItem(item: SavedItem) {
-    void postPlanner({ action: 'delete_item', id: item.id })
-      .then(() => setNotice(`「${item.title}」をよく使う予定から削除しました`))
-      .catch(() => setNotice('削除できませんでした。もう一度お試しください'));
+    setSavedItems((current) =>
+      current.filter((savedItem) => savedItem.id !== item.id),
+    );
+    setNotice(`「${item.title}」をよく使う予定から削除しました`);
+    void fetch('/api/planner', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'delete_item', id: item.id }),
+    })
+      .then((response) => {
+        if (!response.ok) throw new Error('delete failed');
+      })
+      .catch(() => {
+        setSavedItems((current) =>
+          current.some((savedItem) => savedItem.id === item.id)
+            ? current
+            : [...current, item],
+        );
+        setNotice('削除できませんでした。予定を元に戻しました');
+      });
   }
   function openNow() {
     setView('now');
@@ -1029,7 +1041,9 @@ export default function Home() {
                 value={input}
                 onChange={(event) => setInput(event.target.value)}
                 className="min-h-[156px] resize-none rounded-[17px] border-ink/8 bg-paper/75 px-4 py-3.5 text-[14px] leading-7 shadow-inner shadow-ink/[0.02] focus-visible:border-mint/60 focus-visible:ring-mint/10"
-                placeholder="例：資料づくり 60分"
+                placeholder={`例：
+企画書のたたき台 80分
+テニス21:00〜22:00`}
               />
               {draftTasks.length > 0 && (
                 <div className="mt-3 rounded-2xl border border-ink/7 bg-paper/60 p-2.5">
@@ -1247,9 +1261,7 @@ export default function Home() {
                     favorite={saved?.favorite}
                     onEdit={() => openEdit(task)}
                     onFavorite={() => toggleFavorite(task)}
-                    onOpenNow={
-                      task.id === currentTask?.id ? openNow : undefined
-                    }
+                    onOpenNow={task.id === activeTask?.id ? openNow : undefined}
                   />
                 );
               })}
@@ -1652,9 +1664,7 @@ export default function Home() {
                     </Badge>
                     <button
                       aria-label="削除"
-                      onClick={() =>
-                        void postPlanner({ action: 'delete_item', id: item.id })
-                      }
+                      onClick={() => deleteSavedItem(item)}
                       className="grid size-7 place-items-center rounded-full text-ink/28 hover:bg-coral-soft hover:text-coral"
                     >
                       <Trash2 className="size-3.5" />
