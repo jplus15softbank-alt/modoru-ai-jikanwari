@@ -97,7 +97,20 @@ function parseTasks(text: string, now: number): Task[] {
     const fixedStart = timeMatch ? Number(timeMatch[1]) * 60 + Number(timeMatch[2]) : undefined;
     const fixed = /固定/.test(line) || fixedStart !== undefined;
     const title = line.replace(/(?:^|\s)\d{1,2}:\d{2}(?:\s|$)/, ' ').replace(/\d+(?:\.\d+)?\s*時間/, '').replace(/\d+\s*分/, '').replace(/最優先|重要|優先度高|できれば|余裕があれば|優先度低|固定/g, '').trim() || `タスク ${index + 1}`;
-    return { id: Date.now() + index, title, duration, originalDuration: duration, priority, fixed, fixedStart, start: 0, end: 0, status: 'todo' as TaskStatus };
+    const alreadyCompleted = fixedStart !== undefined && fixedStart < now;
+    const start = fixedStart ?? 0;
+    return {
+      id: Date.now() + index,
+      title,
+      duration,
+      originalDuration: duration,
+      priority,
+      fixed,
+      fixedStart,
+      start,
+      end: start + duration,
+      status: (alreadyCompleted ? 'done' : 'todo') as TaskStatus,
+    };
   });
   return buildSchedule(parsed, Math.max(roundToFive(now), 8 * 60 + 30));
 }
@@ -149,7 +162,14 @@ export default function Home() {
   function generatePlan() {
     const next = parseTasks(input, minutesNow);
     if (!next.length) return;
-    setTasks(next); setView('plan'); setNotice(`${next.length}件を、休憩をはさみながら組みました`);
+    const completedPastPlans = next.filter((task) => task.status === 'done').length;
+    setTasks(next);
+    setView('plan');
+    setNotice(
+      completedPastPlans > 0
+        ? `過去の予定${completedPastPlans}件は完了として、残りを組みました`
+        : `${next.length}件を、休憩をはさみながら組みました`,
+    );
   }
   function completeCurrent() {
     if (!activeTask) return;
