@@ -1,24 +1,37 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { AlarmClock, ArrowRight, Briefcase, Calendar, Check, ChevronRight, Clock, Coffee, FastForward, Flag, Heart, Moon, MoreHorizontal, Play, RotateCcw, Sparkles, Timer } from 'lucide-react';
+import {
+  AlarmClock, ArrowRight, Briefcase, Calendar, Check, ChevronRight, Clock,
+  Coffee, FastForward, Flag, Heart, Moon, MoreHorizontal, Pencil, Play, Plus,
+  Repeat2, RotateCcw, Settings2, Sparkles, Star, Timer, Trash2, Undo2,
+} from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Progress } from '@/components/ui/progress';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 
 type Priority = 'high' | 'medium' | 'low';
 type TaskStatus = 'todo' | 'done' | 'skipped';
+type Recurrence = 'none' | 'daily' | 'weekdays' | 'custom';
 type Task = { id: number; title: string; duration: number; originalDuration: number; priority: Priority; fixed: boolean; fixedStart?: number; start: number; end: number; status: TaskStatus; shortened?: boolean; tomorrow?: boolean };
+type SavedItem = { id: number; title: string; duration: number; priority: Priority; fixedStart: number | null; recurrence: Recurrence; recurrenceDays: number[]; favorite: boolean; useCount: number };
+type PlannerSettings = { dayStart: number; dayEnd: number };
+type PlannerPayload = {
+  items: Array<{ id: number; title: string; duration: number; priority: Priority; fixed_start: number | null; recurrence: Recurrence; recurrence_days: string; favorite: number; use_count: number }>;
+  settings: { day_start: number; day_end: number };
+};
 
+const DEFAULT_SETTINGS: PlannerSettings = { dayStart: 510, dayEnd: 1290 };
 const starterText = `企画書のたたき台 80分 最優先
 競合リサーチ 45分 重要
 12:30 チームランチ 60分 固定
 メール返信 25分
 筋トレ 40分 できれば`;
-
 const starterTasks: Task[] = [
   { id: 1, title: '企画書のたたき台', duration: 80, originalDuration: 80, priority: 'high', fixed: false, start: 570, end: 650, status: 'todo' },
   { id: 2, title: '競合リサーチ', duration: 45, originalDuration: 45, priority: 'high', fixed: false, start: 660, end: 705, status: 'todo' },
@@ -26,7 +39,6 @@ const starterTasks: Task[] = [
   { id: 4, title: 'メール返信', duration: 25, originalDuration: 25, priority: 'medium', fixed: false, start: 820, end: 845, status: 'todo' },
   { id: 5, title: '筋トレ', duration: 40, originalDuration: 40, priority: 'low', fixed: false, start: 855, end: 895, status: 'todo' },
 ];
-
 const reasons = [
   { id: 'overslept', label: '寝坊した', note: '今から始め直す', icon: Moon },
   { id: 'overrun', label: '長引いた', note: '遅れを吸収する', icon: Timer },
@@ -35,32 +47,28 @@ const reasons = [
   { id: 'procrastinated', label: 'サボった', note: '大丈夫、戻ろう', icon: Coffee },
   { id: 'other', label: 'その他', note: '残りだけ整える', icon: MoreHorizontal },
 ] as const;
+const weekdays = ['日', '月', '火', '水', '木', '金', '土'];
 
 function toTime(total: number) {
-  const normalized = Math.max(0, Math.min(total, 24 * 60 - 1));
+  const normalized = Math.max(0, Math.min(total, 1439));
   return `${String(Math.floor(normalized / 60)).padStart(2, '0')}:${String(normalized % 60).padStart(2, '0')}`;
 }
-
+function fromTime(value: string) { const [hours, minutes] = value.split(':').map(Number); return hours * 60 + minutes; }
 function roundToFive(total: number) { return Math.ceil(total / 5) * 5; }
+function cloneTasks(items: Task[]) { return items.map((task) => ({ ...task })); }
+function dateLabel() { return new Intl.DateTimeFormat('ja-JP', { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date()); }
 
-function buildSchedule(items: Task[], from: number, reason?: string) {
-  let cursor = roundToFive(from);
-  const dayEnd = 21 * 60 + 30;
-  const fixedFuture = items.filter((item) => item.fixed && item.fixedStart !== undefined && item.fixedStart >= from).sort((a, b) => (a.fixedStart ?? 0) - (b.fixedStart ?? 0));
-
+function buildSchedule(items: Task[], from: number, reason?: string, dayStart = DEFAULT_SETTINGS.dayStart, dayEnd = DEFAULT_SETTINGS.dayEnd) {
+  let cursor = Math.max(roundToFive(from), dayStart);
+  const fixedFuture = items.filter((item) => item.status === 'todo' && item.fixed && item.fixedStart !== undefined && item.fixedStart >= from).sort((a, b) => (a.fixedStart ?? 0) - (b.fixedStart ?? 0));
   const scheduled = items.map((item) => {
     if (item.status !== 'todo') return item;
     let duration = item.originalDuration;
     let shortened = false;
     let tomorrow = false;
-    if (reason === 'tired' && !item.fixed) {
-      duration = Math.max(20, Math.round((duration * 0.75) / 5) * 5);
-      shortened = duration < item.originalDuration;
-    }
+    if (reason === 'tired' && !item.fixed) { duration = Math.max(20, Math.round((duration * 0.75) / 5) * 5); shortened = duration < item.originalDuration; }
     if (item.fixed && item.fixedStart !== undefined && item.fixedStart >= from) {
-      const start = item.fixedStart;
-      const end = start + duration;
-      cursor = Math.max(cursor, end + 10);
+      const start = item.fixedStart; const end = start + duration; cursor = Math.max(cursor, end + 10);
       return { ...item, duration, start, end, shortened, tomorrow: false };
     }
     const nextFixed = fixedFuture.find((fixed) => (fixed.fixedStart ?? 0) > cursor);
@@ -74,19 +82,14 @@ function buildSchedule(items: Task[], from: number, reason?: string) {
       if (available >= 20 && item.priority === 'high') { duration = available; shortened = true; }
       else tomorrow = true;
     }
-    const start = tomorrow ? 9 * 60 : cursor;
-    const end = start + duration;
+    const start = tomorrow ? dayStart : cursor; const end = start + duration;
     if (!tomorrow) cursor = end + 10;
     return { ...item, duration, start, end, shortened, tomorrow };
   });
-
-  return scheduled.sort((a, b) => {
-    if (a.tomorrow !== b.tomorrow) return a.tomorrow ? 1 : -1;
-    return a.start - b.start;
-  });
+  return scheduled.sort((a, b) => a.tomorrow !== b.tomorrow ? (a.tomorrow ? 1 : -1) : a.start - b.start);
 }
 
-function parseTasks(text: string, now: number): Task[] {
+function parseTasks(text: string, now: number, settings: PlannerSettings): Task[] {
   const lines = text.split(/\n|、/).map((line) => line.trim()).filter(Boolean);
   const parsed = lines.map((line, index) => {
     const timeMatch = line.match(/(?:^|\s)(\d{1,2}):(\d{2})(?:\s|$)/);
@@ -99,41 +102,30 @@ function parseTasks(text: string, now: number): Task[] {
     const title = line.replace(/(?:^|\s)\d{1,2}:\d{2}(?:\s|$)/, ' ').replace(/\d+(?:\.\d+)?\s*時間/, '').replace(/\d+\s*分/, '').replace(/最優先|重要|優先度高|できれば|余裕があれば|優先度低|固定/g, '').trim() || `タスク ${index + 1}`;
     const alreadyCompleted = fixedStart !== undefined && fixedStart < now;
     const start = fixedStart ?? 0;
-    return {
-      id: Date.now() + index,
-      title,
-      duration,
-      originalDuration: duration,
-      priority,
-      fixed,
-      fixedStart,
-      start,
-      end: start + duration,
-      status: (alreadyCompleted ? 'done' : 'todo') as TaskStatus,
-    };
+    return { id: Date.now() + index, title, duration, originalDuration: duration, priority, fixed, fixedStart, start, end: start + duration, status: (alreadyCompleted ? 'done' : 'todo') as TaskStatus };
   });
-  return buildSchedule(parsed, Math.max(roundToFive(now), 8 * 60 + 30));
+  return buildSchedule(parsed, now, undefined, settings.dayStart, settings.dayEnd);
+}
+function appliesToday(item: SavedItem) {
+  const day = new Date().getDay();
+  if (item.recurrence === 'daily') return true;
+  if (item.recurrence === 'weekdays') return day >= 1 && day <= 5;
+  return item.recurrence === 'custom' && item.recurrenceDays.includes(day);
+}
+function savedLine(item: SavedItem) {
+  const time = item.fixedStart === null ? '' : `${toTime(item.fixedStart)} `;
+  const fixed = item.fixedStart === null ? '' : ' 固定';
+  const priority = item.priority === 'high' ? ' 最優先' : item.priority === 'low' ? ' できれば' : '';
+  return `${time}${item.title} ${item.duration}分${fixed}${priority}`;
 }
 
-function TaskCard({ task, active = false }: { task: Task; active?: boolean }) {
+function TaskCard({ task, active = false, favorite = false, onEdit, onFavorite }: { task: Task; active?: boolean; favorite?: boolean; onEdit: () => void; onFavorite: () => void }) {
   const priorityLabel = task.priority === 'high' ? '大事' : task.priority === 'low' ? '余裕があれば' : '通常';
   return (
-    <article className={cn('group relative grid grid-cols-[66px_1fr_auto] items-center gap-3 rounded-2xl border border-ink/8 bg-white px-4 py-3.5 transition-all sm:grid-cols-[74px_1fr_auto]', active && 'border-coral/35 bg-coral-soft shadow-[0_12px_34px_rgba(238,111,87,0.12)]', task.status !== 'todo' && 'opacity-55')}>
-      <div className="font-mono text-[13px] leading-tight text-ink/55">
-        <strong className="block text-[15px] font-semibold text-ink">{task.tomorrow ? '明日' : toTime(task.start)}</strong>
-        <span>{task.tomorrow ? toTime(task.start) : toTime(task.end)}</span>
-      </div>
-      <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className={cn('truncate text-[15px] font-semibold', task.status === 'done' && 'line-through')}>{task.title}</h3>
-          {task.fixed && <Badge variant="outline" className="h-5 border-ink/10 bg-paper text-[10px] text-ink/60">固定</Badge>}
-          {task.shortened && <Badge className="h-5 bg-sun/20 text-[10px] text-ink">短縮</Badge>}
-        </div>
-        <p className="mt-1 flex items-center gap-2 text-xs text-ink/45"><span>{task.duration}分</span><span className="h-0.5 w-0.5 rounded-full bg-ink/30" /><span>{priorityLabel}</span></p>
-      </div>
-      <div className={cn('grid size-8 place-items-center rounded-full border', task.status === 'done' ? 'border-mint bg-mint text-white' : active ? 'border-coral bg-coral text-white' : 'border-ink/10 text-ink/30')}>
-        {task.status === 'done' ? <Check className="size-4" /> : active ? <Play className="ml-0.5 size-3.5 fill-current" /> : <ChevronRight className="size-4" />}
-      </div>
+    <article className={cn('group relative grid grid-cols-[62px_1fr_auto] items-center gap-3 rounded-2xl border border-ink/8 bg-white px-3.5 py-3.5 transition-all sm:grid-cols-[74px_1fr_auto] sm:px-4', active && 'border-coral/35 bg-coral-soft shadow-[0_12px_34px_rgba(238,111,87,0.12)]', task.status !== 'todo' && 'opacity-55')}>
+      <div className="font-mono text-[12px] leading-tight text-ink/55 sm:text-[13px]"><strong className="block text-[14px] font-semibold text-ink sm:text-[15px]">{task.tomorrow ? '明日' : toTime(task.start)}</strong><span>{task.tomorrow ? toTime(task.start) : toTime(task.end)}</span></div>
+      <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h3 className={cn('truncate text-[14px] font-semibold sm:text-[15px]', task.status === 'done' && 'line-through')}>{task.title}</h3>{task.fixed && <Badge variant="outline" className="h-5 border-ink/10 bg-paper text-[10px] text-ink/60">固定</Badge>}{task.shortened && <Badge className="h-5 bg-sun/20 text-[10px] text-ink">短縮</Badge>}</div><p className="mt-1 flex items-center gap-2 text-xs text-ink/45"><span>{task.duration}分</span><span className="size-0.5 rounded-full bg-ink/30" /><span>{priorityLabel}</span></p></div>
+      <div className="flex items-center gap-0.5"><button aria-label="所要時間を編集" onClick={onEdit} className="grid size-7 place-items-center rounded-full text-ink/28 transition hover:bg-ink/5 hover:text-ink"><Pencil className="size-3.5" /></button><button aria-label={favorite ? '定番から外す' : '定番に保存'} onClick={onFavorite} className={cn('grid size-7 place-items-center rounded-full transition hover:bg-sun/15', favorite ? 'text-sun-dark' : 'text-ink/25 hover:text-sun-dark')}><Star className={cn('size-3.5', favorite && 'fill-current')} /></button><div className={cn('ml-1 grid size-8 place-items-center rounded-full border', task.status === 'done' ? 'border-mint bg-mint text-white' : active ? 'border-coral bg-coral text-white' : 'border-ink/10 text-ink/30')}>{task.status === 'done' ? <Check className="size-4" /> : active ? <Play className="ml-0.5 size-3.5 fill-current" /> : <ChevronRight className="size-4" />}</div></div>
     </article>
   );
 }
@@ -141,133 +133,117 @@ function TaskCard({ task, active = false }: { task: Task; active?: boolean }) {
 export default function Home() {
   const [input, setInput] = useState(starterText);
   const [tasks, setTasks] = useState<Task[]>(starterTasks);
+  const [savedItems, setSavedItems] = useState<SavedItem[]>([]);
+  const [settings, setSettings] = useState<PlannerSettings>(DEFAULT_SETTINGS);
   const [view, setView] = useState<'plan' | 'now'>('plan');
-  const [minutesNow, setMinutesNow] = useState(10 * 60 + 42);
+  const [minutesNow, setMinutesNow] = useState(() => { const date = new Date(); return date.getHours() * 60 + date.getMinutes(); });
   const [isReplanOpen, setIsReplanOpen] = useState(false);
+  const [isRoutineOpen, setIsRoutineOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [editingTask, setEditingTask] = useState<Task | null>(null);
+  const [editDuration, setEditDuration] = useState('45');
   const [selectedReason, setSelectedReason] = useState<string | null>(null);
   const [notice, setNotice] = useState('無理のないペースで組んでいます');
+  const [undoSnapshot, setUndoSnapshot] = useState<Task[] | null>(null);
+  const [routineTitle, setRoutineTitle] = useState('');
+  const [routineTime, setRoutineTime] = useState('07:30');
+  const [routineDuration, setRoutineDuration] = useState('30');
+  const [routineRecurrence, setRoutineRecurrence] = useState<Recurrence>('daily');
+  const [routineDays, setRoutineDays] = useState<number[]>([1, 2, 3, 4, 5]);
+  const [settingsStart, setSettingsStart] = useState(toTime(DEFAULT_SETTINGS.dayStart));
+  const [settingsEnd, setSettingsEnd] = useState(toTime(DEFAULT_SETTINGS.dayEnd));
 
+  async function loadPlanner() {
+    try {
+      const response = await fetch('/api/planner', { cache: 'no-store' });
+      if (!response.ok) return;
+      const data = await response.json() as PlannerPayload;
+      setSavedItems(data.items.map((item) => ({ id: item.id, title: item.title, duration: item.duration, priority: item.priority, fixedStart: item.fixed_start, recurrence: item.recurrence, recurrenceDays: JSON.parse(item.recurrence_days || '[]'), favorite: Boolean(item.favorite), useCount: item.use_count })));
+      const nextSettings = { dayStart: data.settings.day_start, dayEnd: data.settings.day_end };
+      setSettings(nextSettings); setSettingsStart(toTime(nextSettings.dayStart)); setSettingsEnd(toTime(nextSettings.dayEnd));
+    } catch { /* 保存なしでも時間割は利用可能 */ }
+  }
+  async function postPlanner(body: Record<string, unknown>) {
+    const response = await fetch('/api/planner', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!response.ok) throw new Error('save failed');
+    await loadPlanner();
+  }
   useEffect(() => {
     const update = () => { const date = new Date(); setMinutesNow(date.getHours() * 60 + date.getMinutes()); };
-    update();
+    const initialLoad = window.setTimeout(() => void loadPlanner(), 0);
     const timer = window.setInterval(update, 60_000);
-    return () => window.clearInterval(timer);
+    return () => { window.clearTimeout(initialLoad); window.clearInterval(timer); };
   }, []);
 
   const remaining = tasks.filter((task) => task.status === 'todo' && !task.tomorrow);
   const activeTask = useMemo(() => remaining.find((task) => minutesNow >= task.start && minutesNow < task.end) ?? remaining[0], [remaining, minutesNow]);
   const completed = tasks.filter((task) => task.status === 'done').length;
   const progress = tasks.length ? Math.round((completed / tasks.length) * 100) : 0;
+  const recurringItems = savedItems.filter((item) => item.recurrence !== 'none');
+  const quickItems = savedItems.filter((item) => item.favorite || item.recurrence === 'none').slice(0, 8);
 
+  function remember() { setUndoSnapshot(cloneTasks(tasks)); }
+  function undo() { if (!undoSnapshot) return; setTasks(cloneTasks(undoSnapshot)); setUndoSnapshot(null); setNotice('ひとつ前の時間割に戻しました'); }
+  function appendSaved(item: SavedItem) { setInput((current) => current.trim() ? `${current.trim()}\n${savedLine(item)}` : savedLine(item)); setNotice(`「${item.title}」を入力欄に追加しました`); }
   function generatePlan() {
-    const next = parseTasks(input, minutesNow);
+    const routines = savedItems.filter(appliesToday).filter((item) => !input.includes(item.title));
+    const combined = [input.trim(), ...routines.map(savedLine)].filter(Boolean).join('\n');
+    const next = parseTasks(combined, minutesNow, settings);
     if (!next.length) return;
     const completedPastPlans = next.filter((task) => task.status === 'done').length;
-    setTasks(next);
-    setView('plan');
-    setNotice(
-      completedPastPlans > 0
-        ? `過去の予定${completedPastPlans}件は完了として、残りを組みました`
-        : `${next.length}件を、休憩をはさみながら組みました`,
-    );
+    setTasks(next); setView('plan'); setUndoSnapshot(null);
+    setNotice(completedPastPlans > 0 ? `過去の固定予定${completedPastPlans}件は完了として、残りを組みました` : `${next.length}件を、休憩をはさみながら組みました`);
+    void postPlanner({ action: 'save_items', items: next.map((task) => ({ title: task.title, duration: task.originalDuration, priority: task.priority, fixedStart: task.fixedStart ?? null })) }).catch(() => undefined);
   }
-  function completeCurrent() {
-    if (!activeTask) return;
-    setTasks((current) => current.map((task) => task.id === activeTask.id ? { ...task, status: 'done' } : task));
-    setNotice('完了、おつかれさま。次は急がなくて大丈夫です');
+  function completeCurrent() { if (!activeTask) return; remember(); setTasks((current) => current.map((task) => task.id === activeTask.id ? { ...task, status: 'done' } : task)); setNotice('完了、おつかれさま。次は急がなくて大丈夫です'); }
+  function extendCurrent() { if (!activeTask) return; remember(); setTasks((current) => buildSchedule(current.map((task) => task.id === activeTask.id ? { ...task, duration: task.duration + 15, originalDuration: task.originalDuration + 15, end: task.end + 15 } : task), minutesNow, undefined, settings.dayStart, settings.dayEnd)); setNotice('15分延長しました。後ろの予定もそっと調整済みです'); }
+  function skipCurrent() { if (!activeTask) return; remember(); setTasks((current) => buildSchedule(current.map((task) => task.id === activeTask.id ? { ...task, status: 'skipped' as TaskStatus } : task), minutesNow, undefined, settings.dayStart, settings.dayEnd)); setNotice('スキップしました。気持ちを切り替えて次へ進めます'); }
+  function applyReplan() { remember(); setTasks((current) => buildSchedule(current, minutesNow, selectedReason ?? undefined, settings.dayStart, settings.dayEnd)); setNotice('大事な予定を残し、入り切らない分は明日へ送りました'); setIsReplanOpen(false); setSelectedReason(null); setView('plan'); }
+  function openEdit(task: Task) { setEditingTask(task); setEditDuration(String(task.originalDuration)); }
+  function saveDuration() {
+    if (!editingTask) return;
+    const duration = Math.max(5, Math.min(720, Number(editDuration) || editingTask.originalDuration));
+    remember();
+    setTasks((current) => buildSchedule(current.map((task) => task.id === editingTask.id ? { ...task, duration, originalDuration: duration, end: task.start + duration } : task), minutesNow, undefined, settings.dayStart, settings.dayEnd));
+    setNotice(`「${editingTask.title}」を${duration}分にして、後ろを調整しました`);
+    void postPlanner({ action: 'save_item', title: editingTask.title, duration, priority: editingTask.priority, fixedStart: editingTask.fixedStart ?? null, recurrence: 'none', recurrenceDays: [], favorite: savedItems.find((item) => item.title === editingTask.title)?.favorite ?? false }).catch(() => undefined);
+    setEditingTask(null);
   }
-  function extendCurrent() {
-    if (!activeTask) return;
-    setTasks((current) => buildSchedule(current.map((task) => task.id === activeTask.id ? { ...task, duration: task.duration + 15, originalDuration: task.originalDuration + 15, end: task.end + 15 } : task), activeTask.start));
-    setNotice('15分延長しました。後ろの予定もそっと調整済みです');
+  function toggleFavorite(task: Task) {
+    const saved = savedItems.find((item) => item.title === task.title); const favorite = !saved?.favorite;
+    const body = saved ? { action: 'toggle_favorite', id: saved.id, favorite } : { action: 'save_item', title: task.title, duration: task.originalDuration, priority: task.priority, fixedStart: task.fixedStart ?? null, recurrence: 'none', recurrenceDays: [], favorite: true };
+    void postPlanner(body).then(() => setNotice(favorite ? `「${task.title}」を定番に保存しました` : `「${task.title}」を定番から外しました`)).catch(() => setNotice('保存できませんでした。時間割はそのまま使えます'));
   }
-  function skipCurrent() {
-    if (!activeTask) return;
-    setTasks((current) => buildSchedule(current.map((task) => task.id === activeTask.id ? { ...task, status: 'skipped' as TaskStatus } : task), minutesNow));
-    setNotice('スキップしました。気持ちを切り替えて次へ進めます');
+  function saveRoutine() {
+    if (!routineTitle.trim()) return;
+    void postPlanner({ action: 'save_item', title: routineTitle.trim(), duration: Math.max(5, Number(routineDuration) || 30), priority: 'medium', fixedStart: fromTime(routineTime), recurrence: routineRecurrence, recurrenceDays: routineRecurrence === 'custom' ? routineDays : [], favorite: true }).then(() => { setNotice(`「${routineTitle.trim()}」を繰り返し予定に保存しました`); setRoutineTitle(''); }).catch(() => setNotice('保存できませんでした。もう一度お試しください'));
   }
-  function applyReplan() {
-    setTasks((current) => buildSchedule(current, minutesNow, selectedReason ?? undefined));
-    setNotice('大事な予定を残し、入り切らない分は明日へ送りました');
-    setIsReplanOpen(false); setSelectedReason(null); setView('plan');
+  function saveSettings() {
+    const dayStart = fromTime(settingsStart); const dayEnd = fromTime(settingsEnd);
+    if (dayEnd < dayStart + 30) { setNotice('一日の終了は、開始より30分以上あとにしてください'); return; }
+    setSettings({ dayStart, dayEnd }); void postPlanner({ action: 'save_settings', dayStart, dayEnd }).catch(() => undefined);
+    setIsSettingsOpen(false); setNotice(`一日を${toTime(dayStart)}〜${toTime(dayEnd)}に設定しました`);
   }
 
   return (
     <main className="min-h-screen overflow-x-hidden bg-paper text-ink">
       <div className="ambient ambient-one" /><div className="ambient ambient-two" />
-      <header className="sticky top-0 z-40 border-b border-ink/7 bg-paper/88 backdrop-blur-xl">
-        <div className="mx-auto flex h-[68px] max-w-[1180px] items-center justify-between px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-2.5">
-            <div className="grid size-9 place-items-center rounded-[13px] bg-ink text-paper shadow-sm"><RotateCcw className="size-[17px]" /></div>
-            <div><p className="text-[17px] font-bold leading-none tracking-[-0.03em]">もどる</p><p className="mt-1 text-[9px] font-semibold tracking-[0.16em] text-ink/38">AI TIME PLANNER</p></div>
-          </div>
-          <nav className="flex items-center rounded-full border border-ink/8 bg-white/75 p-1" aria-label="画面切り替え">
-            <button onClick={() => setView('plan')} className={cn('rounded-full px-3.5 py-1.5 text-xs font-semibold transition', view === 'plan' ? 'bg-ink text-white shadow-sm' : 'text-ink/50 hover:text-ink')}>今日</button>
-            <button onClick={() => setView('now')} className={cn('flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition', view === 'now' ? 'bg-ink text-white shadow-sm' : 'text-ink/50 hover:text-ink')}><span className={cn('size-1.5 rounded-full bg-coral', view === 'now' && 'animate-pulse bg-mint')} /> NOW</button>
-          </nav>
-          <Button variant="outline" onClick={() => setIsReplanOpen(true)} className="h-9 rounded-full border-coral/25 bg-coral-soft px-3 text-xs font-bold text-coral hover:bg-coral/15 sm:px-4"><RotateCcw /><span className="hidden sm:inline">予定、崩れた？</span><span className="sm:hidden">組み直す</span></Button>
-        </div>
-      </header>
+      <header className="sticky top-0 z-40 border-b border-ink/7 bg-paper/88 backdrop-blur-xl"><div className="mx-auto flex h-[68px] max-w-[1180px] items-center justify-between px-4 sm:px-6 lg:px-8"><div className="flex items-center gap-2.5"><div className="grid size-9 place-items-center rounded-[13px] bg-ink text-paper shadow-sm"><RotateCcw className="size-[17px]" /></div><div><p className="text-[17px] font-bold leading-none tracking-[-0.03em]">もどる</p><p className="mt-1 text-[9px] font-semibold tracking-[0.16em] text-ink/38">AI TIME PLANNER</p></div></div><nav className="flex items-center rounded-full border border-ink/8 bg-white/75 p-1" aria-label="画面切り替え"><button onClick={() => setView('plan')} className={cn('rounded-full px-3.5 py-1.5 text-xs font-semibold transition', view === 'plan' ? 'bg-ink text-white shadow-sm' : 'text-ink/50 hover:text-ink')}>今日</button><button onClick={() => setView('now')} className={cn('flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition', view === 'now' ? 'bg-ink text-white shadow-sm' : 'text-ink/50 hover:text-ink')}><span className={cn('size-1.5 rounded-full bg-coral', view === 'now' && 'animate-pulse bg-mint')} /> NOW</button></nav><Button variant="outline" onClick={() => setIsReplanOpen(true)} className="h-9 rounded-full border-coral/25 bg-coral-soft px-3 text-xs font-bold text-coral hover:bg-coral/15 sm:px-4"><RotateCcw /><span className="hidden sm:inline">予定、崩れた？</span><span className="sm:hidden">組み直す</span></Button></div></header>
 
-      {view === 'plan' ? (
-        <div className="mx-auto grid max-w-[1180px] gap-6 px-4 py-6 sm:px-6 sm:py-8 lg:grid-cols-[0.86fr_1.14fr] lg:px-8 lg:py-10">
-          <section className="lg:sticky lg:top-[108px] lg:self-start">
-            <Badge className="mb-4 h-6 border border-mint/25 bg-mint-soft px-2.5 text-mint-dark"><Sparkles className="size-3" /> 今日を、今から整える</Badge>
-            <h1 className="max-w-md text-[clamp(2rem,4.4vw,3.65rem)] font-bold leading-[1.06] tracking-[-0.055em]">完璧じゃなくていい。<br /><span className="text-coral">戻れればいい。</span></h1>
-            <p className="mt-4 max-w-lg text-[14px] leading-7 text-ink/56 sm:text-[15px]">やることをそのまま書いてください。固定予定と優先度を読み取り、今日の残り時間にちょうどよく並べます。</p>
-            <div className="mt-7 rounded-[24px] border border-ink/8 bg-white/88 p-3 shadow-[0_24px_70px_rgba(27,39,45,0.08)] backdrop-blur sm:p-4">
-              <label htmlFor="tasks" className="mb-2.5 flex items-center justify-between px-1 text-xs font-bold"><span className="flex items-center gap-2"><Flag className="size-3.5 text-coral" />今日やること</span><span className="font-normal text-ink/35">自然な言葉でOK</span></label>
-              <Textarea id="tasks" value={input} onChange={(event) => setInput(event.target.value)} className="min-h-[166px] resize-none rounded-[17px] border-ink/8 bg-paper/75 px-4 py-3.5 text-[14px] leading-7 shadow-inner shadow-ink/[0.02] focus-visible:border-mint/60 focus-visible:ring-mint/10" placeholder="例：資料づくり 60分 最優先" />
-              <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <p className="text-[10px] leading-4 text-ink/38">「18:00 歯医者 60分 固定」のように書けます</p>
-                <Button onClick={generatePlan} className="h-11 rounded-[14px] bg-ink px-5 font-bold text-white shadow-lg shadow-ink/10 hover:bg-ink/88"><Sparkles /> AI時間割をつくる <ArrowRight /></Button>
-              </div>
-            </div>
-            <div className="mt-5 grid grid-cols-3 gap-2">{[['固定予定', '時刻を守る'], ['優先度', '大事を先に'], ['余白', '10分ずつ']].map(([title, caption]) => <div key={title} className="rounded-2xl border border-ink/7 bg-white/45 px-3 py-3"><p className="text-[11px] font-bold">{title}</p><p className="mt-0.5 text-[9px] text-ink/40">{caption}</p></div>)}</div>
-          </section>
-
-          <section className="rounded-[28px] border border-ink/8 bg-[#f7f4ed]/88 p-3 shadow-[0_24px_80px_rgba(27,39,45,0.07)] backdrop-blur sm:p-5">
-            <div className="flex items-start justify-between gap-4 px-2 pb-4 pt-2">
-              <div><div className="flex items-center gap-2 text-xs font-semibold text-ink/45"><Calendar className="size-3.5" /> 8月30日・日曜日</div><h2 className="mt-1.5 text-xl font-bold tracking-[-0.025em]">今日の時間割</h2></div>
-              <div className="rounded-2xl bg-white px-3 py-2 text-right shadow-sm ring-1 ring-ink/5"><p className="font-mono text-base font-bold">{toTime(minutesNow)}</p><p className="text-[9px] font-semibold text-mint-dark">いまの時刻</p></div>
-            </div>
-            <div className="mb-4 rounded-2xl border border-mint/20 bg-mint-soft px-4 py-3"><div className="flex items-center gap-3"><div className="grid size-8 shrink-0 place-items-center rounded-full bg-mint text-white"><Check className="size-4" /></div><div className="min-w-0 flex-1"><p className="truncate text-xs font-bold">{notice}</p><p className="mt-0.5 text-[10px] text-ink/45">あとから何度でも組み直せます</p></div></div></div>
-            <div className="space-y-2.5">{tasks.map((task) => <TaskCard key={task.id} task={task} active={task.id === activeTask?.id} />)}</div>
-            <button onClick={() => setIsReplanOpen(true)} className="mt-3 flex w-full items-center justify-between rounded-2xl border border-dashed border-coral/30 bg-white/40 px-4 py-3 text-left transition hover:border-coral/60 hover:bg-coral-soft"><span><strong className="block text-xs text-coral">予定どおりじゃなくなった？</strong><span className="mt-0.5 block text-[10px] text-ink/40">責めません。今からの予定だけ直します。</span></span><RotateCcw className="size-4 text-coral" /></button>
-          </section>
-        </div>
-      ) : (
-        <section className="mx-auto flex min-h-[calc(100vh-68px)] max-w-[980px] items-center px-4 py-8 sm:px-6 lg:px-8">
-          <div className="grid w-full gap-5 lg:grid-cols-[1fr_0.72fr]">
-            <div className="relative overflow-hidden rounded-[32px] bg-ink p-6 text-white shadow-[0_35px_100px_rgba(27,39,45,0.22)] sm:p-9">
-              <div className="absolute -right-20 -top-20 size-64 rounded-full bg-coral/20 blur-3xl" />
-              <div className="relative"><div className="flex items-center justify-between"><Badge className="h-7 bg-white/10 px-3 text-white"><span className="size-1.5 animate-pulse rounded-full bg-mint" /> NOW</Badge><span className="font-mono text-sm text-white/55">{toTime(minutesNow)}</span></div>
-                {activeTask ? <>
-                  <p className="mt-14 text-xs font-semibold tracking-[0.12em] text-white/40">いまは、これだけ</p><h1 className="mt-3 max-w-lg text-[clamp(2.2rem,6vw,4.5rem)] font-bold leading-[1.04] tracking-[-0.055em]">{activeTask.title}</h1>
-                  <div className="mt-8 flex items-end justify-between gap-6"><div><p className="font-mono text-2xl font-semibold">{toTime(activeTask.start)} — {toTime(activeTask.end)}</p><p className="mt-1 text-xs text-white/42">残りは終わってから考えれば大丈夫</p></div><div className="grid size-20 shrink-0 place-items-center rounded-full border border-white/15 bg-white/8 text-center"><span className="font-mono text-lg font-bold">{activeTask.duration}<small className="block text-[9px] font-normal text-white/40">MIN</small></span></div></div>
-                  <Progress value={Math.min(82, Math.max(14, Math.round(((minutesNow - activeTask.start) / activeTask.duration) * 100)))} className="mt-8 [&_[data-slot=progress-track]]:h-1.5 [&_[data-slot=progress-track]]:bg-white/10 [&_[data-slot=progress-indicator]]:bg-coral" />
-                  <div className="mt-7 grid grid-cols-3 gap-2.5"><Button onClick={completeCurrent} className="h-12 rounded-2xl bg-mint font-bold text-white hover:bg-mint/90"><Check /> 完了</Button><Button onClick={extendCurrent} variant="outline" className="h-12 rounded-2xl border-white/15 bg-white/7 font-bold text-white hover:bg-white/12 hover:text-white"><Clock /> 15分延長</Button><Button onClick={skipCurrent} variant="ghost" className="h-12 rounded-2xl text-white/60 hover:bg-white/8 hover:text-white"><FastForward /> スキップ</Button></div>
-                </> : <div className="py-24 text-center"><Check className="mx-auto size-10 text-mint" /><h1 className="mt-5 text-3xl font-bold">今日はここまで</h1><p className="mt-2 text-sm text-white/45">できた分で、十分です。</p></div>}
-              </div>
-            </div>
-            <aside className="flex flex-col rounded-[28px] border border-ink/8 bg-white/75 p-5 backdrop-blur sm:p-6">
-              <div className="flex items-center justify-between"><div><p className="text-[10px] font-semibold tracking-[0.12em] text-ink/38">TODAY</p><h2 className="mt-1 text-lg font-bold">今日の進み具合</h2></div><span className="font-mono text-2xl font-bold text-mint-dark">{progress}%</span></div>
-              <Progress value={progress} className="mt-5 [&_[data-slot=progress-track]]:h-2 [&_[data-slot=progress-indicator]]:bg-mint" /><div className="my-6 h-px bg-ink/7" /><p className="text-xs font-bold text-ink/45">このあと</p>
-              <div className="mt-3 flex-1 space-y-3">{remaining.filter((task) => task.id !== activeTask?.id).slice(0, 3).map((task) => <div key={task.id} className="flex items-center gap-3"><span className="w-10 font-mono text-xs text-ink/38">{toTime(task.start)}</span><span className="h-6 w-px bg-ink/8" /><span className="min-w-0 truncate text-xs font-semibold">{task.title}</span></div>)}</div>
-              <button onClick={() => setIsReplanOpen(true)} className="mt-6 rounded-2xl bg-coral-soft px-4 py-4 text-left transition hover:bg-coral/15"><span className="flex items-center justify-between text-xs font-bold text-coral">予定、崩れた？ <RotateCcw className="size-4" /></span><span className="mt-1 block text-[10px] leading-4 text-ink/42">今からやり直すためのボタンです。</span></button>
-            </aside>
-          </div>
+      {view === 'plan' ? <div className="mx-auto grid max-w-[1180px] gap-6 px-4 py-6 sm:px-6 sm:py-8 lg:grid-cols-[0.86fr_1.14fr] lg:px-8 lg:py-10">
+        <section className="lg:sticky lg:top-[108px] lg:self-start"><Badge className="mb-4 h-6 border border-mint/25 bg-mint-soft px-2.5 text-mint-dark"><Sparkles className="size-3" /> 今日を、今から整える</Badge><h1 className="max-w-md text-[clamp(2rem,4.4vw,3.65rem)] font-bold leading-[1.06] tracking-[-0.055em]">完璧じゃなくていい。<br /><span className="text-coral">戻れればいい。</span></h1><p className="mt-4 max-w-lg text-[14px] leading-7 text-ink/56 sm:text-[15px]">やることをそのまま書いてください。固定予定と優先度を読み取り、今日の残り時間にちょうどよく並べます。</p>
+          <div className="mt-7 rounded-[24px] border border-ink/8 bg-white/88 p-3 shadow-[0_24px_70px_rgba(27,39,45,0.08)] backdrop-blur sm:p-4"><label htmlFor="tasks" className="mb-2.5 flex items-center justify-between px-1 text-xs font-bold"><span className="flex items-center gap-2"><Flag className="size-3.5 text-coral" />今日やること</span><span className="font-normal text-ink/35">自然な言葉でOK</span></label><Textarea id="tasks" value={input} onChange={(event) => setInput(event.target.value)} className="min-h-[156px] resize-none rounded-[17px] border-ink/8 bg-paper/75 px-4 py-3.5 text-[14px] leading-7 shadow-inner shadow-ink/[0.02] focus-visible:border-mint/60 focus-visible:ring-mint/10" placeholder="例：資料づくり 60分 最優先" />
+            {quickItems.length > 0 && <div className="mt-3"><p className="mb-2 text-[10px] font-bold text-ink/38">よく使う予定</p><div className="flex flex-wrap gap-1.5">{quickItems.map((item) => <button key={item.id} onClick={() => appendSaved(item)} className="flex items-center gap-1 rounded-full border border-ink/8 bg-white px-2.5 py-1.5 text-[10px] font-semibold text-ink/60 transition hover:border-mint/35 hover:text-ink">{item.favorite && <Star className="size-3 fill-sun text-sun-dark" />}{item.title}<Plus className="size-3" /></button>)}</div></div>}
+            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-ink/6 pt-3"><button onClick={() => setIsRoutineOpen(true)} className="flex items-center gap-1.5 rounded-full bg-mint-soft px-3 py-2 text-[10px] font-bold text-mint-dark transition hover:bg-mint/15"><Repeat2 className="size-3.5" /> 繰り返し予定</button><button onClick={() => setIsSettingsOpen(true)} className="flex items-center gap-1.5 rounded-full bg-paper px-3 py-2 text-[10px] font-bold text-ink/55 transition hover:bg-ink/5"><Settings2 className="size-3.5" /> {toTime(settings.dayStart)}〜{toTime(settings.dayEnd)}</button><span className="ml-auto text-[9px] text-ink/32">保存した予定は次回も使えます</span></div><div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><p className="text-[10px] leading-4 text-ink/38">「18:00 歯医者 60分 固定」のように書けます</p><Button onClick={generatePlan} className="h-11 rounded-[14px] bg-ink px-5 font-bold text-white shadow-lg shadow-ink/10 hover:bg-ink/88"><Sparkles /> AI時間割をつくる <ArrowRight /></Button></div>
+          </div><div className="mt-5 grid grid-cols-3 gap-2">{[['固定予定', '時刻を守る'], ['優先度', '大事を先に'], ['余白', '10分ずつ']].map(([title, caption]) => <div key={title} className="rounded-2xl border border-ink/7 bg-white/45 px-3 py-3"><p className="text-[11px] font-bold">{title}</p><p className="mt-0.5 text-[9px] text-ink/40">{caption}</p></div>)}</div>
         </section>
-      )}
+        <section className="rounded-[28px] border border-ink/8 bg-[#f7f4ed]/88 p-3 shadow-[0_24px_80px_rgba(27,39,45,0.07)] backdrop-blur sm:p-5"><div className="flex items-start justify-between gap-4 px-2 pb-4 pt-2"><div><div className="flex items-center gap-2 text-xs font-semibold text-ink/45"><Calendar className="size-3.5" /> {dateLabel()}</div><h2 className="mt-1.5 text-xl font-bold tracking-[-0.025em]">今日の時間割</h2></div><div className="rounded-2xl bg-white px-3 py-2 text-right shadow-sm ring-1 ring-ink/5"><p className="font-mono text-base font-bold">{toTime(minutesNow)}</p><p className="text-[9px] font-semibold text-mint-dark">いまの時刻</p></div></div><div className="mb-4 rounded-2xl border border-mint/20 bg-mint-soft px-4 py-3"><div className="flex items-center gap-3"><div className="grid size-8 shrink-0 place-items-center rounded-full bg-mint text-white"><Check className="size-4" /></div><div className="min-w-0 flex-1"><p className="truncate text-xs font-bold">{notice}</p><p className="mt-0.5 text-[10px] text-ink/45">あとから何度でも組み直せます</p></div>{undoSnapshot && <Button variant="ghost" size="sm" onClick={undo} className="h-8 shrink-0 rounded-full px-2.5 text-[10px] font-bold text-mint-dark"><Undo2 className="size-3.5" /> 元に戻す</Button>}</div></div><div className="space-y-2.5">{tasks.map((task) => { const saved = savedItems.find((item) => item.title === task.title); return <TaskCard key={task.id} task={task} active={task.id === activeTask?.id} favorite={saved?.favorite} onEdit={() => openEdit(task)} onFavorite={() => toggleFavorite(task)} />; })}</div><button onClick={() => setIsReplanOpen(true)} className="mt-3 flex w-full items-center justify-between rounded-2xl border border-dashed border-coral/30 bg-white/40 px-4 py-3 text-left transition hover:border-coral/60 hover:bg-coral-soft"><span><strong className="block text-xs text-coral">予定どおりじゃなくなった？</strong><span className="mt-0.5 block text-[10px] text-ink/40">責めません。今からの予定だけ直します。</span></span><RotateCcw className="size-4 text-coral" /></button></section>
+      </div> : <section className="mx-auto flex min-h-[calc(100vh-68px)] max-w-[980px] items-center px-4 py-8 sm:px-6 lg:px-8"><div className="grid w-full gap-5 lg:grid-cols-[1fr_0.72fr]"><div className="relative overflow-hidden rounded-[32px] bg-ink p-6 text-white shadow-[0_35px_100px_rgba(27,39,45,0.22)] sm:p-9"><div className="absolute -right-20 -top-20 size-64 rounded-full bg-coral/20 blur-3xl" /><div className="relative"><div className="flex items-center justify-between"><Badge className="h-7 bg-white/10 px-3 text-white"><span className="size-1.5 animate-pulse rounded-full bg-mint" /> NOW</Badge><span className="font-mono text-sm text-white/55">{toTime(minutesNow)}</span></div>{activeTask ? <><p className="mt-14 text-xs font-semibold tracking-[0.12em] text-white/40">いまは、これだけ</p><h1 className="mt-3 max-w-lg text-[clamp(2.2rem,6vw,4.5rem)] font-bold leading-[1.04] tracking-[-0.055em]">{activeTask.title}</h1><div className="mt-8 flex items-end justify-between gap-6"><div><p className="font-mono text-2xl font-semibold">{toTime(activeTask.start)} — {toTime(activeTask.end)}</p><p className="mt-1 text-xs text-white/42">残りは終わってから考えれば大丈夫</p></div><div className="grid size-20 shrink-0 place-items-center rounded-full border border-white/15 bg-white/8 text-center"><span className="font-mono text-lg font-bold">{activeTask.duration}<small className="block text-[9px] font-normal text-white/40">MIN</small></span></div></div><Progress value={Math.min(82, Math.max(14, Math.round(((minutesNow - activeTask.start) / activeTask.duration) * 100)))} className="mt-8 [&_[data-slot=progress-track]]:h-1.5 [&_[data-slot=progress-track]]:bg-white/10 [&_[data-slot=progress-indicator]]:bg-coral" /><div className="mt-7 grid grid-cols-3 gap-2.5"><Button onClick={completeCurrent} className="h-12 rounded-2xl bg-mint font-bold text-white hover:bg-mint/90"><Check /> 完了</Button><Button onClick={extendCurrent} variant="outline" className="h-12 rounded-2xl border-white/15 bg-white/7 font-bold text-white hover:bg-white/12 hover:text-white"><Clock /> 15分延長</Button><Button onClick={skipCurrent} variant="ghost" className="h-12 rounded-2xl text-white/60 hover:bg-white/8 hover:text-white"><FastForward /> スキップ</Button></div></> : <div className="py-24 text-center"><Check className="mx-auto size-10 text-mint" /><h1 className="mt-5 text-3xl font-bold">今日はここまで</h1><p className="mt-2 text-sm text-white/45">できた分で、十分です。</p></div>}</div></div><aside className="flex flex-col rounded-[28px] border border-ink/8 bg-white/75 p-5 backdrop-blur sm:p-6"><div className="flex items-center justify-between"><div><p className="text-[10px] font-semibold tracking-[0.12em] text-ink/38">TODAY</p><h2 className="mt-1 text-lg font-bold">今日の進み具合</h2></div><span className="font-mono text-2xl font-bold text-mint-dark">{progress}%</span></div><Progress value={progress} className="mt-5 [&_[data-slot=progress-track]]:h-2 [&_[data-slot=progress-indicator]]:bg-mint" />{undoSnapshot && <Button onClick={undo} variant="outline" className="mt-4 h-9 rounded-full border-mint/25 text-xs text-mint-dark"><Undo2 /> ひとつ前に戻す</Button>}<div className="my-6 h-px bg-ink/7" /><p className="text-xs font-bold text-ink/45">このあと</p><div className="mt-3 flex-1 space-y-3">{remaining.filter((task) => task.id !== activeTask?.id).slice(0, 3).map((task) => <div key={task.id} className="flex items-center gap-3"><span className="w-10 font-mono text-xs text-ink/38">{toTime(task.start)}</span><span className="h-6 w-px bg-ink/8" /><span className="min-w-0 truncate text-xs font-semibold">{task.title}</span></div>)}</div><button onClick={() => setIsReplanOpen(true)} className="mt-6 rounded-2xl bg-coral-soft px-4 py-4 text-left transition hover:bg-coral/15"><span className="flex items-center justify-between text-xs font-bold text-coral">予定、崩れた？ <RotateCcw className="size-4" /></span><span className="mt-1 block text-[10px] leading-4 text-ink/42">今からやり直すためのボタンです。</span></button></aside></div></section>}
 
-      <Dialog open={isReplanOpen} onOpenChange={(open) => { setIsReplanOpen(open); if (!open) setSelectedReason(null); }}>
-        <DialogContent className="max-w-[560px] gap-0 rounded-[28px] border-ink/8 bg-paper p-5 shadow-2xl sm:p-7" showCloseButton>
-          <DialogHeader><div className="mb-3 grid size-11 place-items-center rounded-2xl bg-coral-soft text-coral"><AlarmClock className="size-5" /></div><DialogTitle className="text-2xl font-bold tracking-[-0.035em]">大丈夫。何がありましたか？</DialogTitle><DialogDescription className="leading-6 text-ink/48">理由は予定を整えるためだけに使います。反省会はしません。</DialogDescription></DialogHeader>
-          <div className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-3">{reasons.map((reason) => { const Icon = reason.icon; return <button key={reason.id} onClick={() => setSelectedReason(reason.id)} className={cn('rounded-2xl border p-3.5 text-left transition', selectedReason === reason.id ? 'border-coral bg-coral-soft shadow-sm' : 'border-ink/8 bg-white hover:border-ink/16')}><Icon className={cn('size-4.5', selectedReason === reason.id ? 'text-coral' : 'text-ink/45')} /><strong className="mt-3 block text-xs">{reason.label}</strong><span className="mt-0.5 block text-[9px] text-ink/38">{reason.note}</span></button>; })}</div>
-          {selectedReason && <div className="mt-4 rounded-2xl border border-mint/18 bg-mint-soft p-4"><p className="text-xs font-bold text-mint-dark">こんなふうに直します</p><ul className="mt-2 space-y-1.5 text-[11px] leading-5 text-ink/56"><li className="flex gap-2"><Check className="mt-1 size-3 shrink-0 text-mint" />大事な予定と固定予定は残す</li><li className="flex gap-2"><Check className="mt-1 size-3 shrink-0 text-mint" />軽いタスクは短くするか、明日へ送る</li><li className="flex gap-2"><Check className="mt-1 size-3 shrink-0 text-mint" />現在時刻から10分の余白つきで並べ直す</li></ul></div>}
-          <Button disabled={!selectedReason} onClick={applyReplan} className="mt-5 h-12 w-full rounded-2xl bg-ink font-bold text-white hover:bg-ink/88"><RotateCcw /> 今からの予定を組み直す</Button><p className="mt-3 text-center text-[10px] text-ink/35">今日できなかった分は、失敗ではありません。</p>
-        </DialogContent>
-      </Dialog>
+      <Dialog open={isReplanOpen} onOpenChange={(open) => { setIsReplanOpen(open); if (!open) setSelectedReason(null); }}><DialogContent className="max-w-[560px] gap-0 rounded-[28px] border-ink/8 bg-paper p-5 shadow-2xl sm:p-7" showCloseButton><DialogHeader><div className="mb-3 grid size-11 place-items-center rounded-2xl bg-coral-soft text-coral"><AlarmClock className="size-5" /></div><DialogTitle className="text-2xl font-bold tracking-[-0.035em]">大丈夫。何がありましたか？</DialogTitle><DialogDescription className="leading-6 text-ink/48">理由は予定を整えるためだけに使います。反省会はしません。</DialogDescription></DialogHeader><div className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-3">{reasons.map((reason) => { const Icon = reason.icon; return <button key={reason.id} onClick={() => setSelectedReason(reason.id)} className={cn('rounded-2xl border p-3.5 text-left transition', selectedReason === reason.id ? 'border-coral bg-coral-soft shadow-sm' : 'border-ink/8 bg-white hover:border-ink/16')}><Icon className={cn('size-4.5', selectedReason === reason.id ? 'text-coral' : 'text-ink/45')} /><strong className="mt-3 block text-xs">{reason.label}</strong><span className="mt-0.5 block text-[9px] text-ink/38">{reason.note}</span></button>; })}</div>{selectedReason && <div className="mt-4 rounded-2xl border border-mint/18 bg-mint-soft p-4"><p className="text-xs font-bold text-mint-dark">こんなふうに直します</p><ul className="mt-2 space-y-1.5 text-[11px] leading-5 text-ink/56"><li className="flex gap-2"><Check className="mt-1 size-3 shrink-0 text-mint" />大事な予定と固定予定は残す</li><li className="flex gap-2"><Check className="mt-1 size-3 shrink-0 text-mint" />軽いタスクは短くするか、明日へ送る</li><li className="flex gap-2"><Check className="mt-1 size-3 shrink-0 text-mint" />現在時刻から10分の余白つきで並べ直す</li></ul></div>}<Button disabled={!selectedReason} onClick={applyReplan} className="mt-5 h-12 w-full rounded-2xl bg-ink font-bold text-white hover:bg-ink/88"><RotateCcw /> 今からの予定を組み直す</Button><p className="mt-3 text-center text-[10px] text-ink/35">今日できなかった分は、失敗ではありません。</p></DialogContent></Dialog>
+      <Dialog open={isRoutineOpen} onOpenChange={setIsRoutineOpen}><DialogContent className="max-w-[560px] rounded-[28px] border-ink/8 bg-paper p-5 sm:p-7"><DialogHeader><div className="mb-3 grid size-11 place-items-center rounded-2xl bg-mint-soft text-mint-dark"><Repeat2 className="size-5" /></div><DialogTitle className="text-2xl font-bold">繰り返し予定</DialogTitle><DialogDescription>決まった予定を、毎日の時間割へ自動で入れます。</DialogDescription></DialogHeader><div className="mt-2 grid gap-3 sm:grid-cols-[1fr_120px]"><label htmlFor="routine-title" className="text-xs font-bold">予定名<Input id="routine-title" value={routineTitle} onChange={(event) => setRoutineTitle(event.target.value)} className="mt-1.5 h-10 rounded-xl bg-white" placeholder="朝の散歩" /></label><label htmlFor="routine-time" className="text-xs font-bold">開始時刻<Input id="routine-time" type="time" value={routineTime} onChange={(event) => setRoutineTime(event.target.value)} className="mt-1.5 h-10 rounded-xl bg-white" /></label><label htmlFor="routine-repeat" className="text-xs font-bold">くり返し<NativeSelect id="routine-repeat" value={routineRecurrence} onChange={(event) => setRoutineRecurrence(event.target.value as Recurrence)} className="mt-1.5 w-full [&_select]:h-10 [&_select]:rounded-xl [&_select]:bg-white"><NativeSelectOption value="daily">毎日</NativeSelectOption><NativeSelectOption value="weekdays">平日</NativeSelectOption><NativeSelectOption value="custom">曜日を選ぶ</NativeSelectOption></NativeSelect></label><label htmlFor="routine-duration" className="text-xs font-bold">所要時間<Input id="routine-duration" type="number" min="5" step="5" value={routineDuration} onChange={(event) => setRoutineDuration(event.target.value)} className="mt-1.5 h-10 rounded-xl bg-white" /></label></div>{routineRecurrence === 'custom' && <div><p className="mb-2 text-xs font-bold">曜日</p><div className="flex gap-1.5">{weekdays.map((day, index) => <button key={day} onClick={() => setRoutineDays((current) => current.includes(index) ? current.filter((value) => value !== index) : [...current, index])} className={cn('grid size-9 place-items-center rounded-full border text-xs font-bold transition', routineDays.includes(index) ? 'border-mint bg-mint text-white' : 'border-ink/10 bg-white text-ink/45')}>{day}</button>)}</div></div>}<Button onClick={saveRoutine} disabled={!routineTitle.trim()} className="h-11 rounded-2xl bg-ink font-bold"><Plus /> 保存する</Button>{recurringItems.length > 0 && <div className="border-t border-ink/8 pt-4"><p className="mb-2 text-xs font-bold text-ink/45">保存済み</p><div className="max-h-40 space-y-2 overflow-auto">{recurringItems.map((item) => <div key={item.id} className="flex items-center gap-3 rounded-xl bg-white px-3 py-2.5"><span className="font-mono text-xs font-bold">{item.fixedStart === null ? '--:--' : toTime(item.fixedStart)}</span><span className="min-w-0 flex-1 truncate text-xs font-semibold">{item.title}</span><Badge variant="outline" className="text-[9px]">{item.recurrence === 'daily' ? '毎日' : item.recurrence === 'weekdays' ? '平日' : item.recurrenceDays.map((day) => weekdays[day]).join('・')}</Badge><button aria-label="削除" onClick={() => void postPlanner({ action: 'delete_item', id: item.id })} className="grid size-7 place-items-center rounded-full text-ink/28 hover:bg-coral-soft hover:text-coral"><Trash2 className="size-3.5" /></button></div>)}</div></div>}</DialogContent></Dialog>
+      <Dialog open={isSettingsOpen} onOpenChange={setIsSettingsOpen}><DialogContent className="max-w-[420px] rounded-[28px] border-ink/8 bg-paper p-6"><DialogHeader><div className="mb-3 grid size-11 place-items-center rounded-2xl bg-ink text-white"><Settings2 className="size-5" /></div><DialogTitle className="text-2xl font-bold">一日の時間</DialogTitle><DialogDescription>タスクを入れてよい時間帯を決めます。</DialogDescription></DialogHeader><div className="grid grid-cols-2 gap-3"><label htmlFor="day-start" className="text-xs font-bold">開始<Input id="day-start" type="time" value={settingsStart} onChange={(event) => setSettingsStart(event.target.value)} className="mt-1.5 h-11 rounded-xl bg-white" /></label><label htmlFor="day-end" className="text-xs font-bold">終了<Input id="day-end" type="time" value={settingsEnd} onChange={(event) => setSettingsEnd(event.target.value)} className="mt-1.5 h-11 rounded-xl bg-white" /></label></div><p className="rounded-xl bg-mint-soft px-3 py-2.5 text-[10px] leading-5 text-ink/52">入り切らない予定は、優先度に応じて短縮するか明日へ送ります。</p><Button onClick={saveSettings} className="h-11 rounded-2xl bg-ink font-bold">この時間で保存</Button></DialogContent></Dialog>
+      <Dialog open={Boolean(editingTask)} onOpenChange={(open) => { if (!open) setEditingTask(null); }}><DialogContent className="max-w-[400px] rounded-[28px] border-ink/8 bg-paper p-6"><DialogHeader><div className="mb-3 grid size-11 place-items-center rounded-2xl bg-sun/20 text-ink"><Pencil className="size-5" /></div><DialogTitle className="text-xl font-bold">所要時間を変える</DialogTitle><DialogDescription>{editingTask?.title}のあとも、自動で並べ直します。</DialogDescription></DialogHeader><label htmlFor="edit-duration" className="text-xs font-bold">所要時間（分）<Input id="edit-duration" type="number" min="5" max="720" step="5" value={editDuration} onChange={(event) => setEditDuration(event.target.value)} className="mt-1.5 h-12 rounded-xl bg-white text-lg font-bold" /></label><Button onClick={saveDuration} className="h-11 rounded-2xl bg-ink font-bold">変更して組み直す</Button></DialogContent></Dialog>
     </main>
   );
 }

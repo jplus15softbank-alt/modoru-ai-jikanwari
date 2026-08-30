@@ -1,0 +1,47 @@
+import { env } from 'cloudflare:workers';
+
+export type PlannerItemRow = {
+  id: number;
+  title: string;
+  duration: number;
+  priority: 'high' | 'medium' | 'low';
+  fixed_start: number | null;
+  recurrence: 'none' | 'daily' | 'weekdays' | 'custom';
+  recurrence_days: string;
+  favorite: number;
+  use_count: number;
+  last_used_at: string;
+};
+
+export type PlannerSettingsRow = {
+  id: number;
+  day_start: number;
+  day_end: number;
+};
+
+export function getPlannerDb() {
+  return (env as unknown as { DB: D1Database }).DB;
+}
+
+export async function ensurePlannerSchema(db: D1Database) {
+  await db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS planner_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL UNIQUE,
+      duration INTEGER NOT NULL DEFAULT 45,
+      priority TEXT NOT NULL DEFAULT 'medium',
+      fixed_start INTEGER,
+      recurrence TEXT NOT NULL DEFAULT 'none',
+      recurrence_days TEXT NOT NULL DEFAULT '[]',
+      favorite INTEGER NOT NULL DEFAULT 0,
+      use_count INTEGER NOT NULL DEFAULT 1,
+      last_used_at TEXT NOT NULL DEFAULT ''
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS planner_settings (
+      id INTEGER PRIMARY KEY,
+      day_start INTEGER NOT NULL DEFAULT 510,
+      day_end INTEGER NOT NULL DEFAULT 1290
+    )`),
+    db.prepare('INSERT OR IGNORE INTO planner_settings (id, day_start, day_end) VALUES (1, 510, 1290)'),
+  ]);
+}
