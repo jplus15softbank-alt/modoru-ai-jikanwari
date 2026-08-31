@@ -118,10 +118,10 @@ export function SettingsScreen({
           aria-checked={learningEnabled}
           aria-label="実績学習を切り替える"
           onClick={() => onLearningEnabledChange(!learningEnabled)}
-          className={`relative h-7 w-12 shrink-0 rounded-full transition ${learningEnabled ? 'bg-mint' : 'bg-ink/15'}`}
+          className={`relative h-7 w-12 shrink-0 overflow-hidden rounded-full transition ${learningEnabled ? 'bg-mint' : 'bg-ink/15'}`}
         >
           <span
-            className={`absolute top-1 size-5 rounded-full bg-white shadow-sm transition-transform ${learningEnabled ? 'translate-x-6' : 'translate-x-1'}`}
+            className={`absolute left-0 top-1 size-5 rounded-full bg-white shadow-sm transition-transform ${learningEnabled ? 'translate-x-6' : 'translate-x-1'}`}
           />
         </button>
       </section>

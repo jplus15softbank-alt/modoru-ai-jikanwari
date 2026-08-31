@@ -89,6 +89,22 @@ type TaskEventType =
   | 'TASK_MOVED_TO_NEXT_DAY'
   | 'TASK_ACTION_UNDONE';
 
+function savedItemsFromPayload(data: PlannerPayload): SavedItem[] {
+  return data.items.map((item) =>
+    normalizeSavedItem({
+      id: item.id,
+      title: item.title,
+      duration: item.duration,
+      priority: item.priority,
+      fixedStart: item.fixed_start,
+      recurrence: item.recurrence,
+      recurrenceDays: JSON.parse(item.recurrence_days || '[]'),
+      favorite: Boolean(item.favorite),
+      useCount: item.use_count,
+    }),
+  );
+}
+
 function replanReasonFromText(text: string) {
   if (/寝坊|寝過ご/.test(text)) return 'overslept';
   if (/疲れ|しんど|飽き/.test(text)) return 'tired';
@@ -258,21 +274,7 @@ export default function Home() {
       }
       if (!response.ok) return;
       const data = (await response.json()) as PlannerPayload;
-      setSavedItems(
-        data.items.map((item) =>
-          normalizeSavedItem({
-            id: item.id,
-            title: item.title,
-            duration: item.duration,
-            priority: item.priority,
-            fixedStart: item.fixed_start,
-            recurrence: item.recurrence,
-            recurrenceDays: JSON.parse(item.recurrence_days || '[]'),
-            favorite: Boolean(item.favorite),
-            useCount: item.use_count,
-          }),
-        ),
-      );
+      setSavedItems(savedItemsFromPayload(data));
       setWeeklyTasks(data.weekly_tasks ?? []);
       setLearning(data.learning ?? EMPTY_LEARNING);
       const nextSettings = {
@@ -369,7 +371,33 @@ export default function Home() {
       throw new Error('session expired');
     }
     if (!response.ok) throw new Error('save failed');
-    await loadPlanner({ restorePlan: false });
+    return (await response.json()) as PlannerPayload;
+  }
+  function upsertSavedItemOptimistically(
+    draft: Omit<SavedItem, 'id' | 'useCount'> & {
+      id?: number;
+      useCount?: number;
+    },
+  ) {
+    setSavedItems((current) => {
+      const existing = current.find((item) => item.title === draft.title);
+      const next = normalizeSavedItem({
+        ...draft,
+        id: existing?.id ?? draft.id ?? -Date.now(),
+        useCount: draft.useCount ?? (existing?.useCount ?? 0) + 1,
+      });
+      return [next, ...current.filter((item) => item.title !== draft.title)];
+    });
+  }
+  function reconcileSavedItem(title: string, data: PlannerPayload) {
+    const saved = savedItemsFromPayload(data).find(
+      (item) => item.title === title,
+    );
+    if (!saved) return;
+    setSavedItems((current) => [
+      saved,
+      ...current.filter((item) => item.title !== title),
+    ]);
   }
   function saveTodayPlan(nextTasks: Task[], nextInput = input) {
     void fetch('/api/planner', {
@@ -874,20 +902,54 @@ export default function Home() {
   function saveWeeklyTask() {
     const title = weeklyTitle.trim();
     if (!title) return;
+    const duration = Math.max(5, Number(weeklyDuration) || 45);
+    const priority = weeklyPriority;
+    const optimisticId = -Date.now();
+    const optimisticTask: WeeklyTask = {
+      id: optimisticId,
+      week_key: currentWeekKey(),
+      title,
+      duration,
+      priority,
+      created_at: new Date().toISOString(),
+    };
+    setWeeklyTasks((current) => [optimisticTask, ...current]);
+    setWeeklyTitle('');
+    setWeeklyDuration('45');
+    setWeeklyPriority('medium');
+    setNotice(`「${title}」を今週やること箱に保存しました`);
     void postPlanner({
       action: 'save_weekly_task',
       weekKey: currentWeekKey(),
       title,
-      duration: Math.max(5, Number(weeklyDuration) || 45),
-      priority: weeklyPriority,
+      duration,
+      priority,
     })
-      .then(() => {
-        setWeeklyTitle('');
-        setWeeklyDuration('45');
-        setWeeklyPriority('medium');
-        setNotice(`「${title}」を今週やること箱に保存しました`);
+      .then((data) => {
+        const saved = data.weekly_tasks.find(
+          (item) =>
+            item.title === title &&
+            item.duration === duration &&
+            item.priority === priority,
+        );
+        if (!saved) return;
+        setWeeklyTasks((current) =>
+          current.map((item) => (item.id === optimisticId ? saved : item)),
+        );
       })
-      .catch(() => setNotice('今週箱に保存できませんでした'));
+      .catch(() => {
+        setWeeklyTasks((current) =>
+          current.filter((item) => item.id !== optimisticId),
+        );
+        setWeeklyTitle((current) => current || title);
+        setWeeklyDuration((current) =>
+          current === '45' ? String(duration) : current,
+        );
+        setWeeklyPriority((current) =>
+          current === 'medium' ? priority : current,
+        );
+        setNotice('今週箱に保存できませんでした。入力内容を戻しました');
+      });
   }
   function openNow() {
     if (activeTask && !activeTask.isRunning) {
@@ -1020,6 +1082,26 @@ export default function Home() {
       ),
       { trackForUndo: learningApplied },
     );
+    const savedItemsBeforePlan = new Map(
+      next.map((task) => [
+        task.title,
+        savedItems.find((item) => item.title === task.title),
+      ]),
+    );
+    next.forEach((task, index) => {
+      const previous = savedItemsBeforePlan.get(task.title);
+      upsertSavedItemOptimistically({
+        id: previous?.id ?? -(Date.now() + index),
+        title: task.title,
+        duration: task.originalDuration,
+        priority: task.priority,
+        fixedStart: task.fixedStart ?? null,
+        recurrence: previous?.recurrence ?? 'none',
+        recurrenceDays: previous?.recurrenceDays ?? [],
+        favorite: previous?.favorite ?? false,
+        useCount: (previous?.useCount ?? 0) + 1,
+      });
+    });
     void postPlanner({
       action: 'save_items',
       items: next.map((task) => ({
@@ -1028,7 +1110,19 @@ export default function Home() {
         priority: task.priority,
         fixedStart: task.fixedStart ?? null,
       })),
-    }).catch(() => undefined);
+    })
+      .then((data) => {
+        next.forEach((task) => reconcileSavedItem(task.title, data));
+      })
+      .catch(() => {
+        const affectedTitles = new Set(next.map((task) => task.title));
+        setSavedItems((current) => [
+          ...[...savedItemsBeforePlan.values()].filter(
+            (item): item is SavedItem => Boolean(item),
+          ),
+          ...current.filter((item) => !affectedTitles.has(item.title)),
+        ]);
+      });
   }
   function completeCurrent() {
     if (!activeTask) return;
@@ -1106,7 +1200,27 @@ export default function Home() {
   async function organizeEndOfDay() {
     const unfinished = tasks.filter((task) => task.status === 'todo');
     if (unfinished.length === 0) return;
+    const previousTasks = cloneTasks(tasks);
+    const previousInput = input;
+    const currentTasks = tasks
+      .filter((task) => task.status !== 'todo')
+      .map((task) => (task.isRunning ? pauseTaskValue(task) : task));
+    const optimisticWeeklyTasks = unfinished
+      .filter((task) => endDayDestinations[task.id] === 'week')
+      .map((task, index) => ({
+        id: -(Date.now() + index),
+        week_key: currentWeekKey(),
+        title: task.title,
+        duration: task.originalDuration,
+        priority: task.priority,
+        created_at: new Date().toISOString(),
+      }));
     setIsOrganizingDay(true);
+    setTasks(currentTasks);
+    setInput('');
+    setWeeklyTasks((current) => [...optimisticWeeklyTasks, ...current]);
+    setIsEndDayOpen(false);
+    setNotice('未完了の予定を整理しました。保存しています…');
     try {
       const tomorrowDate = nextPlanKey(planDateRef.current);
       const response = await fetch(
@@ -1150,9 +1264,6 @@ export default function Home() {
         settings.dayStart,
         settings.dayEnd,
       );
-      const currentTasks = tasks
-        .filter((task) => task.status !== 'todo')
-        .map((task) => (task.isRunning ? pauseTaskValue(task) : task));
       const currentInput = '';
       const movedLines = movedTomorrow
         .map((task) => `${task.title} ${task.originalDuration}分`)
@@ -1192,6 +1303,7 @@ export default function Home() {
         return;
       }
       if (!saveResponse.ok) throw new Error('save failed');
+      const savedData = (await saveResponse.json()) as PlannerPayload;
       logTaskEvents(
         unfinished.map((task) => {
           const destination = endDayDestinations[task.id] ?? 'tomorrow';
@@ -1212,16 +1324,24 @@ export default function Home() {
         }),
         { refresh: true, trackForUndo: false },
       );
-      setTasks(currentTasks);
-      setInput(currentInput);
-      setIsEndDayOpen(false);
+      setWeeklyTasks(savedData.weekly_tasks);
       setUndoSnapshot(null);
       setNotice(
         `未完了${unfinished.length}件を、明日${movedTomorrow.length}件・今週${weeklyMoves.length}件に整理しました`,
       );
-      await loadPlanner({ restorePlan: false });
     } catch {
-      setNotice('未完了を整理できませんでした。予定は変更していません');
+      setTasks(previousTasks);
+      setInput(previousInput);
+      setWeeklyTasks((current) =>
+        current.filter(
+          (item) =>
+            !optimisticWeeklyTasks.some(
+              (optimisticItem) => optimisticItem.id === item.id,
+            ),
+        ),
+      );
+      setIsEndDayOpen(true);
+      setNotice('保存できなかったため、整理前の予定に戻しました');
     } finally {
       setIsOrganizingDay(false);
     }
@@ -1648,6 +1768,7 @@ export default function Home() {
   }
   function saveDuration() {
     if (!editingTask) return;
+    const title = editingTask.title;
     const duration = Math.max(
       5,
       Math.min(720, Number(editDuration) || editingTask.originalDuration),
@@ -1684,21 +1805,35 @@ export default function Home() {
         }),
       ]);
     }
-    setNotice(
-      `「${editingTask.title}」を${duration}分にして、後ろを調整しました`,
-    );
-    void postPlanner({
-      action: 'save_item',
-      title: editingTask.title,
+    setNotice(`「${title}」を${duration}分にして、後ろを調整しました`);
+    const savedBeforeEdit = savedItems.find((item) => item.title === title);
+    upsertSavedItemOptimistically({
+      title,
       duration,
       priority: editingTask.priority,
       fixedStart: editingTask.fixedStart ?? null,
-      recurrence: 'none',
-      recurrenceDays: [],
+      recurrence: savedBeforeEdit?.recurrence ?? 'none',
+      recurrenceDays: savedBeforeEdit?.recurrenceDays ?? [],
+      favorite: savedBeforeEdit?.favorite ?? false,
+    });
+    void postPlanner({
+      action: 'save_item',
+      title,
+      duration,
+      priority: editingTask.priority,
+      fixedStart: editingTask.fixedStart ?? null,
+      recurrence: savedBeforeEdit?.recurrence ?? 'none',
+      recurrenceDays: savedBeforeEdit?.recurrenceDays ?? [],
       favorite:
-        savedItems.find((item) => item.title === editingTask.title)?.favorite ??
-        false,
-    }).catch(() => undefined);
+        savedItems.find((item) => item.title === title)?.favorite ?? false,
+    })
+      .then((data) => reconcileSavedItem(title, data))
+      .catch(() => {
+        setSavedItems((current) => {
+          const rest = current.filter((item) => item.title !== title);
+          return savedBeforeEdit ? [savedBeforeEdit, ...rest] : rest;
+        });
+      });
     setEditingTask(null);
   }
   function toggleFavorite(task: Task) {
@@ -1716,33 +1851,67 @@ export default function Home() {
           recurrenceDays: [],
           favorite: true,
         };
+    upsertSavedItemOptimistically({
+      title: task.title,
+      duration: saved?.duration ?? task.originalDuration,
+      priority: saved?.priority ?? task.priority,
+      fixedStart: saved?.fixedStart ?? task.fixedStart ?? null,
+      recurrence: saved?.recurrence ?? 'none',
+      recurrenceDays: saved?.recurrenceDays ?? [],
+      favorite,
+    });
+    setNotice(
+      favorite
+        ? `「${task.title}」を定番に保存しました`
+        : `「${task.title}」を定番から外しました`,
+    );
     void postPlanner(body)
-      .then(() =>
-        setNotice(
-          favorite
-            ? `「${task.title}」を定番に保存しました`
-            : `「${task.title}」を定番から外しました`,
-        ),
-      )
-      .catch(() => setNotice('保存できませんでした。時間割はそのまま使えます'));
+      .then((data) => reconcileSavedItem(task.title, data))
+      .catch(() => {
+        setSavedItems((current) => {
+          const rest = current.filter((item) => item.title !== task.title);
+          return saved ? [saved, ...rest] : rest;
+        });
+        setNotice('保存できませんでした。定番の状態を元に戻しました');
+      });
   }
   function saveRoutine() {
-    if (!routineTitle.trim()) return;
+    const title = routineTitle.trim();
+    if (!title) return;
+    const duration = Math.max(5, Number(routineDuration) || 30);
+    const fixedStart = fromTime(routineTime);
+    const recurrenceDays = routineRecurrence === 'custom' ? routineDays : [];
+    const previous = savedItems.find((item) => item.title === title);
+    upsertSavedItemOptimistically({
+      title,
+      duration,
+      priority: 'medium',
+      fixedStart,
+      recurrence: routineRecurrence,
+      recurrenceDays,
+      favorite: true,
+    });
+    setRoutineTitle('');
+    setNotice(`「${title}」を繰り返し予定に保存しました`);
     void postPlanner({
       action: 'save_item',
-      title: routineTitle.trim(),
-      duration: Math.max(5, Number(routineDuration) || 30),
+      title,
+      duration,
       priority: 'medium',
-      fixedStart: fromTime(routineTime),
+      fixedStart,
       recurrence: routineRecurrence,
-      recurrenceDays: routineRecurrence === 'custom' ? routineDays : [],
+      recurrenceDays,
       favorite: true,
     })
-      .then(() => {
-        setNotice(`「${routineTitle.trim()}」を繰り返し予定に保存しました`);
-        setRoutineTitle('');
-      })
-      .catch(() => setNotice('保存できませんでした。もう一度お試しください'));
+      .then((data) => reconcileSavedItem(title, data))
+      .catch(() => {
+        setSavedItems((current) => {
+          const rest = current.filter((item) => item.title !== title);
+          return previous ? [previous, ...rest] : rest;
+        });
+        setRoutineTitle((current) => current || title);
+        setNotice('保存できませんでした。入力内容を戻しました');
+      });
   }
   async function saveSettings() {
     const dayStart = fromTime(settingsStart);
@@ -1754,21 +1923,26 @@ export default function Home() {
       );
       return;
     }
+    const previousSettings = settings;
     setIsSavingSettings(true);
-    setSettingsSaveMessage('');
+    setSettings({ dayStart, dayEnd });
+    settingsRef.current = { dayStart, dayEnd };
+    setSettingsSaveMessage('画面に反映しました。保存しています…');
+    setNotice(
+      `一日の活動時間を${toTime(dayStart)}〜${toTime(dayEnd)}に反映しました`,
+    );
     try {
       await postPlanner({ action: 'save_settings', dayStart, dayEnd });
-      setSettings({ dayStart, dayEnd });
-      settingsRef.current = { dayStart, dayEnd };
       setSettingsSaveMessage(
         `保存しました：${toTime(dayStart)}〜${toTime(dayEnd)}${dayEnd > 1440 ? '（翌日）' : ''}`,
       );
-      setNotice(
-        `一日の活動時間を${toTime(dayStart)}〜${toTime(dayEnd)}に保存しました`,
-      );
     } catch {
+      setSettings(previousSettings);
+      settingsRef.current = previousSettings;
+      setSettingsStart(toTime(previousSettings.dayStart));
+      setSettingsEnd(toTime(previousSettings.dayEnd));
       setSettingsSaveMessage(
-        '保存できませんでした。通信を確認して、もう一度お試しください',
+        '保存できなかったため、以前の活動時間に戻しました',
       );
     } finally {
       setIsSavingSettings(false);
