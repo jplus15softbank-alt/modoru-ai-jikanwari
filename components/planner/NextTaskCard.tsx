@@ -54,6 +54,8 @@ export function NextTaskCard({
 
         <p className="mt-9 text-[11px] font-semibold text-white/42">
           いまは、これだけ
+          {(task.segmentCount ?? 1) > 1 &&
+            `・${task.segmentIndex}/${task.segmentCount}回目`}
         </p>
         <h1 className="mt-2 text-[clamp(2rem,9vw,3.4rem)] font-bold leading-[1.08] tracking-[-0.045em]">
           {task.title}

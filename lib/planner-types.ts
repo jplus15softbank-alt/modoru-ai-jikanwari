@@ -22,6 +22,18 @@ export type Task = {
   startedAt?: string;
   isRunning?: boolean;
   completedAt?: string;
+  firstStartedAt?: string;
+  instanceId?: string;
+  category?: string;
+  deadline?: string;
+  originalStart?: number;
+  rescheduleCount?: number;
+  learningAdjusted?: boolean;
+  requestedDuration?: number;
+  learnedPreferredStart?: number;
+  learnedPreferredEnd?: number;
+  segmentIndex?: number;
+  segmentCount?: number;
 };
 export type DurationEstimate = {
   title: string;
@@ -51,6 +63,41 @@ export type SavedItem = {
   useCount: number;
 };
 export type PlannerSettings = { dayStart: number; dayEnd: number };
+export type LearningConfidence = 'none' | 'weak' | 'medium' | 'strong';
+export type TaskLearningProfile = {
+  key: string;
+  title: string;
+  category: string;
+  sampleCount: number;
+  medianActualMinutes: number;
+  recommendedDuration: number;
+  continuousSampleCount: number;
+  medianContinuousMinutes: number;
+  recommendedBlockMinutes: number | null;
+  confidence: LearningConfidence;
+};
+export type TimeBucketLearningProfile = {
+  bucket: string;
+  start: number;
+  end: number;
+  sampleCount: number;
+  successRate: number;
+  confidence: LearningConfidence;
+};
+export type DailyCapacityLearningProfile = {
+  sampleCount: number;
+  medianActualMinutes: number;
+  recommendedMinutes: number;
+  confidence: LearningConfidence;
+};
+export type LearningSnapshot = {
+  enabled: boolean;
+  totalOutcomeCount: number;
+  tasks: TaskLearningProfile[];
+  categories: TaskLearningProfile[];
+  timeBuckets: TimeBucketLearningProfile[];
+  dailyCapacity: DailyCapacityLearningProfile;
+};
 export type PlannerPayload = {
   items: Array<{
     id: number;
@@ -78,6 +125,7 @@ export type PlannerPayload = {
   } | null;
   weekly_tasks: WeeklyTask[];
   estimates: DurationEstimate[];
+  learning: LearningSnapshot;
 };
 
 export type PlannerView = 'today' | 'tasks' | 'plan' | 'settings' | 'now';

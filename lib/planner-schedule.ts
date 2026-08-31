@@ -257,19 +257,62 @@ export function buildSchedule(
         item.fixedStart >= from,
     )
     .sort((a, b) => (a.fixedStart ?? 0) - (b.fixedStart ?? 0));
+  const learnedFuture: Task[] = [];
+  const learnedOccupied = fixedFuture.map((task) => ({
+    start: task.fixedStart ?? task.start,
+    end: (task.fixedStart ?? task.start) + task.originalDuration + 10,
+  }));
+  for (const item of items.filter(
+    (task) =>
+      task.status === 'todo' &&
+      !task.fixed &&
+      task.learnedPreferredStart !== undefined &&
+      task.learnedPreferredEnd !== undefined,
+  )) {
+    let preferredStart = item.learnedPreferredStart ?? from;
+    if (preferredStart < from) continue;
+    for (let index = 0; index <= learnedOccupied.length; index += 1) {
+      const overlap = learnedOccupied.find(
+        (block) =>
+          preferredStart < block.end &&
+          preferredStart + item.originalDuration + 10 > block.start,
+      );
+      if (!overlap) break;
+      preferredStart = overlap.end;
+    }
+    if (
+      preferredStart + item.originalDuration >
+        (item.learnedPreferredEnd ?? dayEnd) ||
+      preferredStart + item.originalDuration > dayEnd
+    ) {
+      continue;
+    }
+    learnedFuture.push({ ...item, learnedPreferredStart: preferredStart });
+    learnedOccupied.push({
+      start: preferredStart,
+      end: preferredStart + item.originalDuration + 10,
+    });
+  }
+  const learnedFutureIds = new Set(learnedFuture.map((item) => item.id));
+  const blockingFuture = [
+    ...fixedFuture.map((task) => ({
+      start: task.fixedStart ?? task.start,
+      end: (task.fixedStart ?? task.start) + task.originalDuration + 10,
+    })),
+    ...learnedFuture.map((task) => ({
+      start: task.learnedPreferredStart ?? task.start,
+      end:
+        (task.learnedPreferredStart ?? task.start) + task.originalDuration + 10,
+    })),
+  ].sort((a, b) => a.start - b.start);
   function advancePastFixedBlocks(value: number) {
     let next = value;
-    for (let index = 0; index <= fixedFuture.length; index += 1) {
-      const blockingFixed = fixedFuture.find((fixed) => {
-        const start = fixed.fixedStart ?? 0;
-        const end = start + fixed.originalDuration + 10;
-        return start <= next && next < end;
+    for (let index = 0; index <= blockingFuture.length; index += 1) {
+      const blockingFixed = blockingFuture.find((block) => {
+        return block.start <= next && next < block.end;
       });
       if (!blockingFixed) break;
-      next =
-        (blockingFixed.fixedStart ?? next) +
-        blockingFixed.originalDuration +
-        10;
+      next = blockingFixed.end;
     }
     return next;
   }
@@ -278,6 +321,7 @@ export function buildSchedule(
     ...items.filter((item) => item.status !== 'todo'),
     ...items
       .filter((item) => item.status === 'todo' && !item.fixed)
+      .filter((item) => !learnedFutureIds.has(item.id))
       .sort((a, b) => {
         const deadlineA = a.flexible ? (a.windowEnd ?? dayEnd) : Infinity;
         const deadlineB = b.flexible ? (b.windowEnd ?? dayEnd) : Infinity;
@@ -286,6 +330,11 @@ export function buildSchedule(
           priorityRank[a.priority] - priorityRank[b.priority]
         );
       }),
+    ...learnedFuture.sort(
+      (a, b) =>
+        (a.learnedPreferredStart ?? dayEnd) -
+        (b.learnedPreferredStart ?? dayEnd),
+    ),
     ...items
       .filter((item) => item.status === 'todo' && item.fixed)
       .sort((a, b) => (a.fixedStart ?? 0) - (b.fixedStart ?? 0)),
@@ -323,6 +372,12 @@ export function buildSchedule(
       cursor = Math.max(cursor, end + 10);
       return { ...item, duration, start, end, shortened, tomorrow: false };
     }
+    if (learnedFutureIds.has(item.id)) {
+      const start = item.learnedPreferredStart ?? cursor;
+      const end = start + duration;
+      cursor = Math.max(cursor, end + 10);
+      return { ...item, duration, start, end, shortened, tomorrow: false };
+    }
     if (item.flexible && item.windowStart !== undefined) {
       cursor = Math.max(cursor, item.windowStart);
       if (item.windowEnd !== undefined && cursor + duration > item.windowEnd) {
@@ -331,25 +386,18 @@ export function buildSchedule(
     }
     if (!tomorrow) {
       cursor = advancePastFixedBlocks(cursor);
-      for (let index = 0; index <= fixedFuture.length; index += 1) {
-        const nextFixed = fixedFuture.find(
-          (fixed) => (fixed.fixedStart ?? 0) >= cursor,
-        );
-        if (
-          !nextFixed ||
-          cursor + duration + 10 <= (nextFixed.fixedStart ?? dayEnd)
-        ) {
+      for (let index = 0; index <= blockingFuture.length; index += 1) {
+        const nextFixed = blockingFuture.find((block) => block.start >= cursor);
+        if (!nextFixed || cursor + duration + 10 <= nextFixed.start) {
           break;
         }
-        const available = (nextFixed.fixedStart ?? dayEnd) - cursor - 10;
+        const available = nextFixed.start - cursor - 10;
         if (available >= 20 && item.priority !== 'high') {
           duration = available;
           shortened = true;
           break;
         }
-        cursor = advancePastFixedBlocks(
-          (nextFixed.fixedStart ?? cursor) + nextFixed.originalDuration + 10,
-        );
+        cursor = advancePastFixedBlocks(nextFixed.end);
       }
       if (
         item.flexible &&
@@ -475,7 +523,15 @@ export function parseTasks(
     undefined,
     settings.dayStart,
     settings.dayEnd,
-  );
+  ).map((task) => ({
+    ...task,
+    instanceId: task.instanceId ?? String(task.id),
+    originalStart: task.originalStart ?? task.start,
+    requestedDuration: task.requestedDuration ?? task.originalDuration,
+    rescheduleCount: task.rescheduleCount ?? 0,
+    segmentIndex: task.segmentIndex ?? 1,
+    segmentCount: task.segmentCount ?? 1,
+  }));
 }
 export function appliesToday(item: SavedItem) {
   return appliesOnDate(item, todayKey());

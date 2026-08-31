@@ -1,12 +1,20 @@
 import {
+  type DailyMetricRow,
   type DailyPlanRow,
   type DurationEstimateRow,
   ensurePlannerSchema,
   getPlannerDb,
+  type LearningSettingsRow,
   type PlannerItemRow,
   type PlannerSettingsRow,
+  type TaskEventRow,
   type WeeklyTaskRow,
 } from '@/lib/planner-db';
+import {
+  buildLearningSnapshot,
+  inferTaskCategory,
+  normalizeTaskKey,
+} from '@/lib/planner-learning';
 
 export const runtime = 'edge';
 
@@ -17,6 +25,188 @@ function asText(value: unknown) {
 function asPlanDate(value: unknown) {
   const date = asText(value);
   return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '';
+}
+
+function asInteger(value: unknown, fallback = 0, min = 0, max = 1_000_000) {
+  const number = Number(value);
+  return Number.isFinite(number)
+    ? Math.max(min, Math.min(max, Math.round(number)))
+    : fallback;
+}
+
+function weekdayFromDate(planDate: string) {
+  const [year, month, day] = planDate.split('-').map(Number);
+  return new Date(year, month - 1, day).getDay();
+}
+
+const learningEventTypes = new Set([
+  'TASK_SCHEDULED',
+  'TASK_STARTED',
+  'TASK_PAUSED',
+  'TASK_RESUMED',
+  'TASK_COMPLETED',
+  'TASK_STOPPED_EARLY',
+  'TASK_OVERRAN',
+  'TASK_SKIPPED',
+  'TASK_BECAME_UNKNOWN',
+  'TASK_RESCHEDULED',
+  'TASK_MOVED_TO_NEXT_DAY',
+  'TASK_ACTION_UNDONE',
+]);
+
+function sanitizeLearningEvent(value: unknown) {
+  if (!value || typeof value !== 'object') return null;
+  const event = value as Record<string, unknown>;
+  const clientEventId = asText(event.clientEventId).trim().slice(0, 120);
+  const eventType = asText(event.eventType).trim().slice(0, 60);
+  const planDate = asPlanDate(event.planDate);
+  const title = asText(event.title).trim().slice(0, 200);
+  if (!clientEventId || !learningEventTypes.has(eventType) || !planDate) {
+    return null;
+  }
+  const plannedMinutes = asInteger(event.plannedMinutes, 0, 0, 1440);
+  const activeMinutes = asInteger(event.activeMinutes, 0, 0, 2880);
+  const remainingMinutes = asInteger(event.remainingMinutes, 0, 0, 1440);
+  const taskId = asText(event.taskId).trim().slice(0, 120) || 'unknown';
+  const taskGroupId = asText(event.taskGroupId).trim().slice(0, 160) || taskId;
+  const outcome = asText(event.outcome).trim().slice(0, 40) || 'scheduled';
+  const category =
+    asText(event.category).trim().slice(0, 80) || inferTaskCategory(title);
+  const context =
+    event.context && typeof event.context === 'object' ? event.context : {};
+  return {
+    clientEventId,
+    relatedEventId: asText(event.relatedEventId).trim().slice(0, 120) || null,
+    planDate,
+    taskId,
+    taskGroupId,
+    title,
+    titleKey: normalizeTaskKey(title),
+    category,
+    priority: ['high', 'medium', 'low'].includes(String(event.priority))
+      ? String(event.priority)
+      : 'medium',
+    deadline: asText(event.deadline).trim().slice(0, 40) || null,
+    fixed: event.fixed ? 1 : 0,
+    plannedStart: asInteger(event.plannedStart, 0, 0, 2879),
+    plannedEnd: asInteger(event.plannedEnd, 0, 0, 2879),
+    plannedMinutes,
+    requestedMinutes: asInteger(
+      event.requestedMinutes,
+      plannedMinutes,
+      0,
+      1440,
+    ),
+    actualStartedAt: asText(event.actualStartedAt).trim().slice(0, 40) || null,
+    actualEndedAt: asText(event.actualEndedAt).trim().slice(0, 40) || null,
+    activeMinutes,
+    continuousMinutes: asInteger(
+      event.continuousMinutes,
+      activeMinutes,
+      0,
+      1440,
+    ),
+    remainingMinutes,
+    outcome,
+    stoppedEarly: event.stoppedEarly ? 1 : 0,
+    skipped: event.skipped ? 1 : 0,
+    becameUnknown: event.becameUnknown ? 1 : 0,
+    finishedEarly:
+      typeof event.finishedEarly === 'boolean'
+        ? event.finishedEarly
+          ? 1
+          : 0
+        : activeMinutes > 0 && activeMinutes + 5 < plannedMinutes
+          ? 1
+          : 0,
+    overran:
+      typeof event.overran === 'boolean'
+        ? event.overran
+          ? 1
+          : 0
+        : activeMinutes > plannedMinutes + 5
+          ? 1
+          : 0,
+    rescheduleCount: asInteger(event.rescheduleCount, 0, 0, 1000),
+    originalPosition: asInteger(event.originalPosition, 0, 0, 2879),
+    changedPosition: asInteger(event.changedPosition, 0, 0, 2879),
+    changeReason: asText(event.changeReason).trim().slice(0, 500) || null,
+    completedAfterReschedule: event.completedAfterReschedule ? 1 : 0,
+    dayPlannedMinutes: asInteger(event.dayPlannedMinutes, 0, 0, 20_000),
+    dayActualMinutes: asInteger(event.dayActualMinutes, 0, 0, 20_000),
+    weekday: weekdayFromDate(planDate),
+    timeBucket: asText(event.timeBucket).trim().slice(0, 20),
+    dayTaskCount: asInteger(event.dayTaskCount, 0, 0, 100),
+    dayClosed: event.dayClosed ? 1 : 0,
+    segmentIndex: asInteger(event.segmentIndex, 1, 1, 100),
+    segmentCount: asInteger(event.segmentCount, 1, 1, 100),
+    eventType,
+    occurredAt:
+      asText(event.occurredAt).trim().slice(0, 40) || new Date().toISOString(),
+    contextJson: JSON.stringify(context).slice(0, 4000),
+  };
+}
+
+function learningEventStatement(
+  db: D1Database,
+  event: NonNullable<ReturnType<typeof sanitizeLearningEvent>>,
+) {
+  return db
+    .prepare(`INSERT OR IGNORE INTO task_events (
+      client_event_id, related_event_id, plan_date, task_id, task_group_id,
+      title, title_key, category, priority, deadline, fixed, planned_start,
+      planned_end, planned_minutes, requested_minutes, actual_started_at,
+      actual_ended_at, active_minutes, continuous_minutes, remaining_minutes,
+      outcome, stopped_early, skipped, became_unknown, finished_early, overran,
+      reschedule_count, original_position, changed_position, change_reason,
+      completed_after_reschedule, day_planned_minutes, day_actual_minutes,
+      weekday, time_bucket, day_task_count, segment_index, segment_count,
+      event_type, occurred_at, context_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(
+      event.clientEventId,
+      event.relatedEventId,
+      event.planDate,
+      event.taskId,
+      event.taskGroupId,
+      event.title,
+      event.titleKey,
+      event.category,
+      event.priority,
+      event.deadline,
+      event.fixed,
+      event.plannedStart,
+      event.plannedEnd,
+      event.plannedMinutes,
+      event.requestedMinutes,
+      event.actualStartedAt,
+      event.actualEndedAt,
+      event.activeMinutes,
+      event.continuousMinutes,
+      event.remainingMinutes,
+      event.outcome,
+      event.stoppedEarly,
+      event.skipped,
+      event.becameUnknown,
+      event.finishedEarly,
+      event.overran,
+      event.rescheduleCount,
+      event.originalPosition,
+      event.changedPosition,
+      event.changeReason,
+      event.completedAfterReschedule,
+      event.dayPlannedMinutes,
+      event.dayActualMinutes,
+      event.weekday,
+      event.timeBucket,
+      event.dayTaskCount,
+      event.segmentIndex,
+      event.segmentCount,
+      event.eventType,
+      event.occurredAt,
+      event.contextJson,
+    );
 }
 
 function sanitizePlanTasks(value: unknown) {
@@ -75,6 +265,37 @@ function sanitizePlanTasks(value: unknown) {
         ...(asText(task.completedAt)
           ? { completedAt: asText(task.completedAt).slice(0, 40) }
           : {}),
+        ...(asText(task.firstStartedAt)
+          ? { firstStartedAt: asText(task.firstStartedAt).slice(0, 40) }
+          : {}),
+        ...(asText(task.instanceId)
+          ? { instanceId: asText(task.instanceId).slice(0, 160) }
+          : {}),
+        ...(asText(task.category)
+          ? { category: asText(task.category).slice(0, 80) }
+          : {}),
+        ...(asText(task.deadline)
+          ? { deadline: asText(task.deadline).slice(0, 40) }
+          : {}),
+        ...(Number.isFinite(Number(task.originalStart))
+          ? { originalStart: Number(task.originalStart) }
+          : {}),
+        rescheduleCount: asInteger(task.rescheduleCount, 0, 0, 1000),
+        learningAdjusted: Boolean(task.learningAdjusted),
+        requestedDuration: asInteger(
+          task.requestedDuration,
+          originalDuration,
+          5,
+          1440,
+        ),
+        ...(Number.isFinite(Number(task.learnedPreferredStart))
+          ? { learnedPreferredStart: Number(task.learnedPreferredStart) }
+          : {}),
+        ...(Number.isFinite(Number(task.learnedPreferredEnd))
+          ? { learnedPreferredEnd: Number(task.learnedPreferredEnd) }
+          : {}),
+        segmentIndex: asInteger(task.segmentIndex, 1, 1, 100),
+        segmentCount: asInteger(task.segmentCount, 1, 1, 100),
       },
     ];
   });
@@ -90,6 +311,9 @@ async function readPlanner(planDate = '', previousDate = '', weekKey = '') {
     previousPlan,
     weeklyResult,
     estimatesResult,
+    learningSettings,
+    eventsResult,
+    dailyMetricsResult,
   ] = await Promise.all([
     db
       .prepare(`SELECT id, title, duration, priority, fixed_start, recurrence, recurrence_days,
@@ -130,6 +354,22 @@ async function readPlanner(planDate = '', previousDate = '', weekKey = '') {
       .prepare(`SELECT title, sample_count, total_planned, total_actual, last_actual, updated_at
           FROM planner_estimates ORDER BY updated_at DESC LIMIT 100`)
       .all<DurationEstimateRow>(),
+    db
+      .prepare(
+        'SELECT id, enabled, updated_at FROM learning_settings WHERE id = 1',
+      )
+      .first<LearningSettingsRow>(),
+    db
+      .prepare(`SELECT client_event_id, related_event_id, task_group_id, title,
+        title_key, category, planned_minutes, requested_minutes, active_minutes,
+        continuous_minutes, outcome, event_type, time_bucket, segment_index,
+        segment_count, occurred_at
+        FROM task_events ORDER BY occurred_at DESC LIMIT 1200`)
+      .all<TaskEventRow>(),
+    db
+      .prepare(`SELECT plan_date, planned_minutes, actual_minutes, task_count, is_closed
+        FROM daily_metrics ORDER BY plan_date DESC LIMIT 180`)
+      .all<DailyMetricRow>(),
   ]);
   return {
     items: itemsResult.results,
@@ -138,6 +378,11 @@ async function readPlanner(planDate = '', previousDate = '', weekKey = '') {
     previous_plan: previousPlan ?? null,
     weekly_tasks: weeklyResult.results,
     estimates: estimatesResult.results,
+    learning: buildLearningSnapshot(
+      eventsResult.results,
+      dailyMetricsResult.results,
+      Boolean(learningSettings?.enabled ?? 1),
+    ),
   };
 }
 
@@ -171,7 +416,54 @@ export async function POST(request: Request) {
     await ensurePlannerSchema(db);
     const planDate = asPlanDate(body.date);
 
-    if (body.action === 'save_weekly_task') {
+    if (body.action === 'log_events') {
+      const events = (Array.isArray(body.events) ? body.events : [])
+        .slice(0, 100)
+        .map(sanitizeLearningEvent)
+        .filter(
+          (
+            event,
+          ): event is NonNullable<ReturnType<typeof sanitizeLearningEvent>> =>
+            Boolean(event),
+        );
+      const metricEvents = new Map<string, (typeof events)[number]>();
+      for (const event of events) metricEvents.set(event.planDate, event);
+      const statements = [
+        ...events.map((event) => learningEventStatement(db, event)),
+        ...[...metricEvents.values()].map((event) =>
+          db
+            .prepare(`INSERT INTO daily_metrics
+              (plan_date, planned_minutes, actual_minutes, task_count, weekday, is_closed, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+              ON CONFLICT(plan_date) DO UPDATE SET
+                planned_minutes = excluded.planned_minutes,
+                actual_minutes = excluded.actual_minutes,
+                task_count = excluded.task_count,
+                weekday = excluded.weekday,
+                is_closed = MAX(daily_metrics.is_closed, excluded.is_closed),
+                updated_at = datetime('now')`)
+            .bind(
+              event.planDate,
+              event.dayPlannedMinutes,
+              event.dayActualMinutes,
+              event.dayTaskCount,
+              event.weekday,
+              event.dayClosed,
+            ),
+        ),
+      ];
+      if (statements.length) await db.batch(statements);
+      if (!body.returnLearning) return Response.json({ ok: true });
+    } else if (body.action === 'save_learning_settings') {
+      await db
+        .prepare(`INSERT INTO learning_settings (id, enabled, updated_at)
+          VALUES (1, ?, datetime('now'))
+          ON CONFLICT(id) DO UPDATE SET
+            enabled = excluded.enabled,
+            updated_at = datetime('now')`)
+        .bind(body.enabled ? 1 : 0)
+        .run();
+    } else if (body.action === 'save_weekly_task') {
       const weekKey = asPlanDate(body.weekKey);
       const title = asText(body.title).trim().slice(0, 200);
       if (!weekKey || !title) {
@@ -204,15 +496,40 @@ export async function POST(request: Request) {
       }
       const tasks = sanitizePlanTasks(body.tasks);
       const inputText = asText(body.inputText).slice(0, 20_000);
-      await db
-        .prepare(`INSERT INTO daily_plans (plan_date, tasks_json, input_text, updated_at)
-        VALUES (?, ?, ?, datetime('now'))
-        ON CONFLICT(plan_date) DO UPDATE SET
-          tasks_json = excluded.tasks_json,
-          input_text = excluded.input_text,
-          updated_at = datetime('now')`)
-        .bind(planDate, JSON.stringify(tasks), inputText)
-        .run();
+      const plannedMinutes = tasks
+        .filter((task) => !task.tomorrow)
+        .reduce((sum, task) => sum + task.originalDuration, 0);
+      const actualMinutes = tasks.reduce(
+        (sum, task) => sum + task.actualMinutes,
+        0,
+      );
+      await db.batch([
+        db
+          .prepare(`INSERT INTO daily_plans (plan_date, tasks_json, input_text, updated_at)
+          VALUES (?, ?, ?, datetime('now'))
+          ON CONFLICT(plan_date) DO UPDATE SET
+            tasks_json = excluded.tasks_json,
+            input_text = excluded.input_text,
+            updated_at = datetime('now')`)
+          .bind(planDate, JSON.stringify(tasks), inputText),
+        db
+          .prepare(`INSERT INTO daily_metrics
+            (plan_date, planned_minutes, actual_minutes, task_count, weekday, is_closed, updated_at)
+            VALUES (?, ?, ?, ?, ?, 0, datetime('now'))
+            ON CONFLICT(plan_date) DO UPDATE SET
+              planned_minutes = excluded.planned_minutes,
+              actual_minutes = excluded.actual_minutes,
+              task_count = excluded.task_count,
+              weekday = excluded.weekday,
+              updated_at = datetime('now')`)
+          .bind(
+            planDate,
+            plannedMinutes,
+            actualMinutes,
+            tasks.length,
+            weekdayFromDate(planDate),
+          ),
+      ]);
     } else if (body.action === 'record_actual') {
       const title = asText(body.title).trim().slice(0, 200);
       if (!title) {
@@ -271,6 +588,45 @@ export async function POST(request: Request) {
               input_text = excluded.input_text,
               updated_at = datetime('now')`)
           .bind(nextDate, JSON.stringify(nextTasks), nextInput),
+        db
+          .prepare(`INSERT INTO daily_metrics
+            (plan_date, planned_minutes, actual_minutes, task_count, weekday, is_closed, updated_at)
+            VALUES (?, ?, ?, ?, ?, 1, datetime('now'))
+            ON CONFLICT(plan_date) DO UPDATE SET
+              planned_minutes = excluded.planned_minutes,
+              actual_minutes = excluded.actual_minutes,
+              task_count = excluded.task_count,
+              weekday = excluded.weekday,
+              is_closed = 1,
+              updated_at = datetime('now')`)
+          .bind(
+            currentDate,
+            currentTasks
+              .filter((task) => !task.tomorrow)
+              .reduce((sum, task) => sum + task.originalDuration, 0),
+            currentTasks.reduce((sum, task) => sum + task.actualMinutes, 0),
+            currentTasks.length,
+            weekdayFromDate(currentDate),
+          ),
+        db
+          .prepare(`INSERT INTO daily_metrics
+            (plan_date, planned_minutes, actual_minutes, task_count, weekday, is_closed, updated_at)
+            VALUES (?, ?, ?, ?, ?, 0, datetime('now'))
+            ON CONFLICT(plan_date) DO UPDATE SET
+              planned_minutes = excluded.planned_minutes,
+              actual_minutes = excluded.actual_minutes,
+              task_count = excluded.task_count,
+              weekday = excluded.weekday,
+              updated_at = datetime('now')`)
+          .bind(
+            nextDate,
+            nextTasks
+              .filter((task) => !task.tomorrow)
+              .reduce((sum, task) => sum + task.originalDuration, 0),
+            nextTasks.reduce((sum, task) => sum + task.actualMinutes, 0),
+            nextTasks.length,
+            weekdayFromDate(nextDate),
+          ),
         ...weeklyMoves.flatMap((item) => {
           const title = asText(item.title).trim().slice(0, 200);
           if (!title) return [];

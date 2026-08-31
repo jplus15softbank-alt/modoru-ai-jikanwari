@@ -123,6 +123,11 @@ export function TimelineItem({
           >
             {task.title}
           </h3>
+          {(task.segmentCount ?? 1) > 1 && (
+            <span className="shrink-0 text-[9px] font-bold text-ink/35">
+              {task.segmentIndex}/{task.segmentCount}
+            </span>
+          )}
           {active && task.status === 'todo' && (
             <span className="shrink-0 rounded-full bg-coral-soft px-2 py-0.5 text-[9px] font-bold text-coral">
               いまやる

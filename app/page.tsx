@@ -21,6 +21,12 @@ import {
   type EndDayDestination,
 } from '@/components/planner/EndDaySheet';
 import { deriveDayStatus } from '@/lib/planner-status';
+import {
+  applyDailyCapacity,
+  inferTaskCategory,
+  normalizeTaskKey,
+  personalizeTasks,
+} from '@/lib/planner-learning';
 import { toTime, fromTime } from '@/lib/planner-utils';
 import {
   DEFAULT_SETTINGS,
@@ -44,7 +50,7 @@ import {
   toPlanningMinutes,
 } from '@/lib/planner-schedule';
 import type {
-  DurationEstimate,
+  LearningSnapshot,
   Priority,
   PlannerPayload,
   PlannerSettings,
@@ -54,6 +60,34 @@ import type {
   Task,
   WeeklyTask,
 } from '@/lib/planner-types';
+
+const EMPTY_LEARNING: LearningSnapshot = {
+  enabled: true,
+  totalOutcomeCount: 0,
+  tasks: [],
+  categories: [],
+  timeBuckets: [],
+  dailyCapacity: {
+    sampleCount: 0,
+    medianActualMinutes: 0,
+    recommendedMinutes: 0,
+    confidence: 'none',
+  },
+};
+
+type TaskEventType =
+  | 'TASK_SCHEDULED'
+  | 'TASK_STARTED'
+  | 'TASK_PAUSED'
+  | 'TASK_RESUMED'
+  | 'TASK_COMPLETED'
+  | 'TASK_STOPPED_EARLY'
+  | 'TASK_OVERRAN'
+  | 'TASK_SKIPPED'
+  | 'TASK_BECAME_UNKNOWN'
+  | 'TASK_RESCHEDULED'
+  | 'TASK_MOVED_TO_NEXT_DAY'
+  | 'TASK_ACTION_UNDONE';
 
 function replanReasonFromText(text: string) {
   if (/寝坊|寝過ご/.test(text)) return 'overslept';
@@ -163,7 +197,7 @@ export default function Home() {
   const [isPlanLoaded, setIsPlanLoaded] = useState(false);
   const [savedItems, setSavedItems] = useState<SavedItem[]>([]);
   const [weeklyTasks, setWeeklyTasks] = useState<WeeklyTask[]>([]);
-  const [estimates, setEstimates] = useState<DurationEstimate[]>([]);
+  const [learning, setLearning] = useState<LearningSnapshot>(EMPTY_LEARNING);
   const [settings, setSettings] = useState<PlannerSettings>(DEFAULT_SETTINGS);
   const [view, setView] = useState<PlannerView>('today');
   const [minutesNow, setMinutesNow] = useState(() => {
@@ -202,6 +236,7 @@ export default function Home() {
   );
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [settingsSaveMessage, setSettingsSaveMessage] = useState('');
+  const lastActionEventIdsRef = useRef<string[]>([]);
 
   async function loadPlanner({
     restorePlan = true,
@@ -235,7 +270,7 @@ export default function Home() {
         ),
       );
       setWeeklyTasks(data.weekly_tasks ?? []);
-      setEstimates(data.estimates ?? []);
+      setLearning(data.learning ?? EMPTY_LEARNING);
       const nextSettings = {
         dayStart: data.settings.day_start,
         dayEnd: data.settings.day_end,
@@ -417,16 +452,15 @@ export default function Home() {
         .map((line, index) => {
           const title = taskTitleFromLine(line, index);
           const timing = timingFromLine(line, settings);
-          const estimate = estimates.find((item) => item.title === title);
+          const estimate = learning.tasks.find(
+            (item) => item.key === normalizeTaskKey(title),
+          );
           const inferredDuration = parseTasks(line, 0, settings)[0]
             ?.originalDuration;
-          const suggestedDuration = estimate
-            ? Math.max(
-                5,
-                Math.round(estimate.total_actual / estimate.sample_count / 5) *
-                  5,
-              )
-            : undefined;
+          const suggestedDuration =
+            learning.enabled && estimate && estimate.confidence !== 'none'
+              ? estimate.recommendedDuration
+              : undefined;
           const shouldSuggest = Boolean(
             suggestedDuration &&
             inferredDuration &&
@@ -455,7 +489,7 @@ export default function Home() {
               : {}),
           };
         }),
-    [input, priorityChoices, durationChoices, settings, estimates],
+    [input, priorityChoices, durationChoices, settings, learning],
   );
   const replanChanges = tasks.filter((task) => task.changeReason);
   const recurringItems = savedItems.filter(
@@ -532,6 +566,161 @@ export default function Home() {
     return Math.max(tracked, scheduledElapsed);
   }
 
+  function continuousMinutesFor(task: Task, now = Date.now()) {
+    if (task.isRunning && task.startedAt) {
+      return Math.max(
+        1,
+        Math.floor((now - new Date(task.startedAt).getTime()) / 60_000),
+      );
+    }
+    return Math.max(0, actualMinutesFor(task, now));
+  }
+
+  function timeBucketFor(start: number) {
+    const hour = Math.floor((((start % 1440) + 1440) % 1440) / 60);
+    if (hour < 5) return '00-05';
+    if (hour < 8) return '05-08';
+    if (hour < 11) return '08-11';
+    if (hour < 14) return '11-14';
+    if (hour < 17) return '14-17';
+    if (hour < 20) return '17-20';
+    if (hour < 23) return '20-23';
+    return '23-24';
+  }
+
+  function newEventId(prefix: string) {
+    const suffix =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return `${prefix}:${suffix}`;
+  }
+
+  function makeTaskEvent(
+    task: Task,
+    eventType: TaskEventType,
+    overrides: Record<string, unknown> = {},
+  ) {
+    const now = Date.now();
+    const currentTasks =
+      (overrides.currentTasks as Task[] | undefined) ?? tasks;
+    const activeMinutes = Number(
+      overrides.activeMinutes ?? actualMinutesFor(task, now),
+    );
+    const continuousMinutes = Number(
+      overrides.continuousMinutes ?? continuousMinutesFor(task, now),
+    );
+    const plannedMinutes = task.originalDuration;
+    const terminalOutcome =
+      eventType === 'TASK_COMPLETED'
+        ? 'completed'
+        : eventType === 'TASK_STOPPED_EARLY'
+          ? 'partial'
+          : eventType === 'TASK_SKIPPED'
+            ? 'skipped'
+            : eventType === 'TASK_BECAME_UNKNOWN'
+              ? 'unknown'
+              : 'scheduled';
+    return {
+      clientEventId:
+        (overrides.clientEventId as string | undefined) ??
+        newEventId(eventType.toLocaleLowerCase()),
+      relatedEventId: overrides.relatedEventId,
+      planDate: planDateRef.current,
+      taskId: String(task.id),
+      taskGroupId: task.instanceId ?? String(task.id),
+      title: task.title,
+      category: task.category ?? inferTaskCategory(task.title),
+      priority: task.priority,
+      deadline: task.deadline,
+      fixed: task.fixed,
+      plannedStart: task.start,
+      plannedEnd: task.end,
+      plannedMinutes,
+      requestedMinutes: task.requestedDuration ?? plannedMinutes,
+      actualStartedAt: task.firstStartedAt ?? task.startedAt,
+      actualEndedAt:
+        overrides.actualEndedAt ??
+        (eventType === 'TASK_SCHEDULED'
+          ? undefined
+          : new Date(now).toISOString()),
+      activeMinutes,
+      continuousMinutes,
+      remainingMinutes: Number(
+        overrides.remainingMinutes ??
+          Math.max(0, plannedMinutes - activeMinutes),
+      ),
+      outcome: overrides.outcome ?? terminalOutcome,
+      stoppedEarly:
+        overrides.stoppedEarly ?? eventType === 'TASK_STOPPED_EARLY',
+      skipped: overrides.skipped ?? eventType === 'TASK_SKIPPED',
+      becameUnknown:
+        overrides.becameUnknown ?? eventType === 'TASK_BECAME_UNKNOWN',
+      finishedEarly: overrides.finishedEarly,
+      overran: overrides.overran,
+      rescheduleCount: task.rescheduleCount ?? 0,
+      originalPosition: task.originalStart ?? task.start,
+      changedPosition: task.start,
+      changeReason: overrides.changeReason ?? task.changeReason,
+      completedAfterReschedule:
+        eventType === 'TASK_COMPLETED' && (task.rescheduleCount ?? 0) > 0,
+      dayPlannedMinutes: currentTasks
+        .filter((item) => !item.tomorrow)
+        .reduce((sum, item) => sum + item.originalDuration, 0),
+      dayActualMinutes: currentTasks.reduce(
+        (sum, item) =>
+          sum +
+          (item.isRunning
+            ? actualMinutesFor(item, now)
+            : (item.actualMinutes ?? 0)),
+        0,
+      ),
+      timeBucket: timeBucketFor(task.start),
+      dayTaskCount: currentTasks.length,
+      dayClosed:
+        currentTasks.length > 0 &&
+        currentTasks.every((item) => item.status !== 'todo'),
+      segmentIndex: task.segmentIndex ?? 1,
+      segmentCount: task.segmentCount ?? 1,
+      eventType,
+      occurredAt: new Date(now).toISOString(),
+      context: {
+        schemaVersion: 1,
+        ...(overrides.context as Record<string, unknown> | undefined),
+      },
+    };
+  }
+
+  function logTaskEvents(
+    events: Array<Record<string, unknown>>,
+    { refresh = false, trackForUndo = true } = {},
+  ) {
+    if (events.length === 0) return;
+    if (trackForUndo) {
+      lastActionEventIdsRef.current.push(
+        ...events.map((event) => String(event.clientEventId)),
+      );
+    }
+    void fetch('/api/planner', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'log_events',
+        date: planDateRef.current,
+        events,
+        returnLearning: refresh,
+      }),
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('event save failed');
+        if (refresh) {
+          const data = (await response.json()) as PlannerPayload;
+          setLearning(data.learning ?? EMPTY_LEARNING);
+        }
+      })
+      .catch(() => undefined);
+  }
+
   function pauseTaskValue(task: Task, now = Date.now()): Task {
     return {
       ...task,
@@ -542,6 +731,7 @@ export default function Home() {
   }
 
   function remember(label: string) {
+    lastActionEventIdsRef.current = [];
     setUndoSnapshot(cloneTasks(tasks));
     setUndoLabel(label);
   }
@@ -550,6 +740,19 @@ export default function Home() {
     const restored = cloneTasks(undoSnapshot);
     setTasks(restored);
     saveTodayPlan(restored);
+    const anchor = tasks[0] ?? restored[0];
+    if (anchor && lastActionEventIdsRef.current.length > 0) {
+      logTaskEvents(
+        lastActionEventIdsRef.current.map((eventId) =>
+          makeTaskEvent(anchor, 'TASK_ACTION_UNDONE', {
+            relatedEventId: eventId,
+            currentTasks: restored,
+          }),
+        ),
+        { refresh: true, trackForUndo: false },
+      );
+    }
+    lastActionEventIdsRef.current = [];
     setUndoSnapshot(null);
     setNotice('直前の操作を取り消して、元の時間割に戻しました');
   }
@@ -681,12 +884,16 @@ export default function Home() {
     if (selectedPlanDate !== planDateKey(settings)) return;
     remember(`「${task.title}」の開始を取り消せます`);
     const now = Date.now();
+    const wasStarted = Boolean(
+      (task.actualMinutes ?? 0) > 0 || task.firstStartedAt,
+    );
     const next = tasks.map((item) => {
       if (item.id === task.id) {
         return {
           ...item,
           actualMinutes: item.actualMinutes ?? 0,
           startedAt: new Date(now).toISOString(),
+          firstStartedAt: item.firstStartedAt ?? new Date(now).toISOString(),
           isRunning: true,
         };
       }
@@ -694,6 +901,16 @@ export default function Home() {
     });
     setTasks(next);
     saveTodayPlan(next);
+    const startedTask = next.find((item) => item.id === task.id);
+    if (startedTask) {
+      logTaskEvents([
+        makeTaskEvent(
+          startedTask,
+          wasStarted ? 'TASK_RESUMED' : 'TASK_STARTED',
+          { currentTasks: next },
+        ),
+      ]);
+    }
     setView('now');
     setNotice(`「${task.title}」を今から始めました`);
   }
@@ -706,6 +923,13 @@ export default function Home() {
     );
     setTasks(next);
     saveTodayPlan(next);
+    logTaskEvents([
+      makeTaskEvent(activeTask, 'TASK_PAUSED', {
+        currentTasks: next,
+        activeMinutes: actualMinutesFor(activeTask, now),
+        continuousMinutes: continuousMinutesFor(activeTask, now),
+      }),
+    ]);
     setNotice('一時停止しました。続きはいつでも再開できます');
   }
   function generatePlan() {
@@ -726,20 +950,52 @@ export default function Home() {
       ),
     ) as Record<number, number>;
     const isCurrentDate = selectedPlanDate === planDateKey(settings);
-    const next = parseTasks(
+    const raw = parseTasks(
       combined,
       isCurrentDate ? planningNow : settings.dayStart,
       settings,
       overrides,
       durationOverrides,
     );
-    if (!next.length) return;
+    if (!raw.length) return;
+    const personalized = personalizeTasks(raw, learning, settings);
+    const rebuilt = buildSchedule(
+      personalized.tasks,
+      isCurrentDate ? planningNow : settings.dayStart,
+      undefined,
+      settings.dayStart,
+      settings.dayEnd,
+    );
+    const next = applyDailyCapacity(rebuilt, learning, settings.dayStart);
+    const capacityAdjusted = next.some(
+      (task) =>
+        task.tomorrow !==
+        rebuilt.find((candidate) => candidate.id === task.id)?.tomorrow,
+    );
+    const learningApplied = personalized.changed || capacityAdjusted;
+    lastActionEventIdsRef.current = [];
     setTasks(next);
     saveTodayPlan(next, input.trim());
     setIsQuickAddOpen(false);
     setView(isCurrentDate ? 'today' : 'plan');
-    setUndoSnapshot(null);
-    setNotice(`${next.length}件を、休憩をはさみながら組みました`);
+    if (learningApplied) {
+      setUndoSnapshot(cloneTasks(raw));
+      setUndoLabel('実績に合わせた調整を取り消せます');
+      setNotice(
+        personalized.messages[0]
+          ? `実績を参考に、${personalized.messages.slice(0, 2).join('・')}しました`
+          : '実績を参考に、無理のない予定量へ調整しました',
+      );
+    } else {
+      setUndoSnapshot(null);
+      setNotice(`${next.length}件を、休憩をはさみながら組みました`);
+    }
+    logTaskEvents(
+      next.map((task) =>
+        makeTaskEvent(task, 'TASK_SCHEDULED', { currentTasks: next }),
+      ),
+      { trackForUndo: learningApplied },
+    );
     void postPlanner({
       action: 'save_items',
       items: next.map((task) => ({
@@ -765,15 +1021,44 @@ export default function Home() {
           }
         : task,
     );
-    const next = buildSchedule(
+    const rebuilt = buildSchedule(
       updated,
       planningNow,
       undefined,
       settings.dayStart,
       settings.dayEnd,
     );
+    const next = addReplanReasons(tasks, rebuilt, 'other').map((task) =>
+      task.changeReason
+        ? {
+            ...task,
+            originalStart: task.originalStart ?? task.start,
+            rescheduleCount: (task.rescheduleCount ?? 0) + 1,
+          }
+        : task,
+    );
     setTasks(next);
     saveTodayPlan(next);
+    logTaskEvents(
+      [
+        makeTaskEvent(activeTask, 'TASK_COMPLETED', {
+          currentTasks: next,
+          activeMinutes: actual,
+          continuousMinutes: continuousMinutesFor(activeTask, now),
+          remainingMinutes: 0,
+          outcome: 'completed',
+        }),
+        ...next
+          .filter((task) => task.changeReason)
+          .map((task) =>
+            makeTaskEvent(task, 'TASK_RESCHEDULED', {
+              currentTasks: next,
+              changeReason: task.changeReason,
+            }),
+          ),
+      ],
+      { refresh: true },
+    );
     setNotice(
       Math.abs(actual - activeTask.originalDuration) >= 10
         ? `完了。実績${actual}分を記録し、次回の時間提案に使います`
@@ -875,6 +1160,26 @@ export default function Home() {
         }),
       });
       if (!saveResponse.ok) throw new Error('save failed');
+      logTaskEvents(
+        unfinished.map((task) => {
+          const destination = endDayDestinations[task.id] ?? 'tomorrow';
+          return makeTaskEvent(
+            task,
+            destination === 'tomorrow'
+              ? 'TASK_MOVED_TO_NEXT_DAY'
+              : 'TASK_RESCHEDULED',
+            {
+              currentTasks,
+              changeReason:
+                destination === 'tomorrow'
+                  ? '一日の終了時に翌日へ移動'
+                  : '一日の終了時に今週箱へ移動',
+              context: { destination },
+            },
+          );
+        }),
+        { refresh: true, trackForUndo: false },
+      );
       setTasks(currentTasks);
       setInput(currentInput);
       setIsEndDayOpen(false);
@@ -940,12 +1245,25 @@ export default function Home() {
                   : 'できなかったため、いったん後ろへ移動',
             },
           ];
-    const next = buildSchedule(
+    const rebuilt = buildSchedule(
       updated,
       planningNow,
       undefined,
       settings.dayStart,
       settings.dayEnd,
+    );
+    const next = applyDailyCapacity(
+      addReplanReasons(tasks, rebuilt, 'other').map((item) =>
+        item.changeReason
+          ? {
+              ...item,
+              originalStart: item.originalStart ?? item.start,
+              rescheduleCount: (item.rescheduleCount ?? 0) + 1,
+            }
+          : item,
+      ),
+      learning,
+      settings.dayStart,
     );
     setTasks(next);
     saveTodayPlan(next);
@@ -970,6 +1288,34 @@ export default function Home() {
         actual: completedMinutes,
       }).catch(() => undefined);
     }
+    logTaskEvents(
+      [
+        makeTaskEvent(
+          task,
+          result === 'done'
+            ? 'TASK_COMPLETED'
+            : result === 'partial'
+              ? 'TASK_STOPPED_EARLY'
+              : 'TASK_BECAME_UNKNOWN',
+          {
+            currentTasks: next,
+            activeMinutes: completedMinutes,
+            continuousMinutes: completedMinutes,
+            remainingMinutes:
+              result === 'done' ? 0 : task.originalDuration - completedMinutes,
+            outcome:
+              result === 'done'
+                ? 'completed'
+                : result === 'partial'
+                  ? 'partial'
+                  : 'almost_not_done',
+            stoppedEarly: result === 'partial',
+            becameUnknown: result === 'not_done',
+          },
+        ),
+      ],
+      { refresh: true },
+    );
   }
 
   function applyReplan() {
@@ -1166,22 +1512,95 @@ export default function Home() {
       actionSummary = '過ぎた時間を反映し、今から先だけ組み直しました。';
     }
 
+    const personalized = personalizeTasks(base, learning, settings);
     const rebuilt = buildSchedule(
-      base,
+      personalized.tasks,
       planningNow,
       reason,
       settings.dayStart,
       settings.dayEnd,
     );
-    const next = addReplanReasons(tasks, rebuilt, reason).map((task) => ({
-      ...task,
-      changeReason: manualReasons.get(task.id) ?? task.changeReason,
-    }));
+    const next = applyDailyCapacity(
+      addReplanReasons(tasks, rebuilt, reason).map((task) => {
+        const changeReason = manualReasons.get(task.id) ?? task.changeReason;
+        return {
+          ...task,
+          changeReason,
+          originalStart: task.originalStart ?? task.start,
+          rescheduleCount: changeReason
+            ? (task.rescheduleCount ?? 0) + 1
+            : (task.rescheduleCount ?? 0),
+        };
+      }),
+      learning,
+      settings.dayStart,
+    );
     const nextCurrent = next.find(
       (task) => task.status === 'todo' && !task.tomorrow,
     );
     setTasks(next);
     saveTodayPlan(next);
+    const eventTasks = next.filter(
+      (task) =>
+        task.changeReason ||
+        task.id === insertedTaskId ||
+        !tasks.some((previous) => previous.id === task.id),
+    );
+    const replanEvents = eventTasks.map((task) =>
+      makeTaskEvent(task, 'TASK_RESCHEDULED', {
+        currentTasks: next,
+        changeReason: task.changeReason ?? message,
+        context: { input: message, action },
+      }),
+    );
+    if (activeTask && action === 'partial') {
+      const completedMinutes =
+        reportedMinutes ?? Math.max(0, actualMinutesFor(activeTask, now));
+      replanEvents.unshift(
+        makeTaskEvent(activeTask, 'TASK_STOPPED_EARLY', {
+          currentTasks: next,
+          activeMinutes: completedMinutes,
+          continuousMinutes: continuousMinutesFor(activeTask, now),
+          remainingMinutes: Math.max(
+            0,
+            activeTask.originalDuration - completedMinutes,
+          ),
+          outcome: 'partial',
+          stoppedEarly: true,
+          context: { input: message },
+        }),
+      );
+    } else if (activeTask && action === 'not_done') {
+      replanEvents.unshift(
+        makeTaskEvent(activeTask, 'TASK_SKIPPED', {
+          currentTasks: next,
+          outcome: 'almost_not_done',
+          skipped: true,
+          context: { input: message },
+        }),
+      );
+    } else if (activeTask && action === 'overrun') {
+      replanEvents.unshift(
+        makeTaskEvent(activeTask, 'TASK_OVERRAN', {
+          currentTasks: next,
+          activeMinutes: actualMinutesFor(activeTask, now),
+          continuousMinutes: continuousMinutesFor(activeTask, now),
+          outcome: 'partial',
+          overran: true,
+          context: { input: message },
+        }),
+      );
+    } else if (activeTask && actualMinutesFor(activeTask, now) > 0) {
+      replanEvents.unshift(
+        makeTaskEvent(activeTask, 'TASK_PAUSED', {
+          currentTasks: next,
+          activeMinutes: actualMinutesFor(activeTask, now),
+          continuousMinutes: continuousMinutesFor(activeTask, now),
+          context: { input: message, action },
+        }),
+      );
+    }
+    logTaskEvents(replanEvents, { refresh: true });
     setNotice(
       nextCurrent
         ? `${actionSummary} 今やることは「${nextCurrent.title}」です`
@@ -1210,6 +1629,10 @@ export default function Home() {
               duration,
               originalDuration: duration,
               end: task.start + duration,
+              requestedDuration: duration,
+              originalStart: task.originalStart ?? task.start,
+              rescheduleCount: (task.rescheduleCount ?? 0) + 1,
+              changeReason: `所要時間を${duration}分に変更`,
             }
           : task,
       ),
@@ -1220,6 +1643,15 @@ export default function Home() {
     );
     setTasks(next);
     saveTodayPlan(next);
+    const changedTask = next.find((task) => task.id === editingTask.id);
+    if (changedTask) {
+      logTaskEvents([
+        makeTaskEvent(changedTask, 'TASK_RESCHEDULED', {
+          currentTasks: next,
+          changeReason: changedTask.changeReason,
+        }),
+      ]);
+    }
     setNotice(
       `「${editingTask.title}」を${duration}分にして、後ろを調整しました`,
     );
@@ -1309,6 +1741,21 @@ export default function Home() {
     } finally {
       setIsSavingSettings(false);
     }
+  }
+
+  function setLearningEnabled(enabled: boolean) {
+    setLearning((current) => ({ ...current, enabled }));
+    setNotice(
+      enabled
+        ? '実績を時間割へ少しずつ反映します'
+        : '実績は保存したまま、時間割への反映を止めました',
+    );
+    void postPlanner({ action: 'save_learning_settings', enabled }).catch(
+      () => {
+        setLearning((current) => ({ ...current, enabled: !enabled }));
+        setNotice('学習設定を保存できませんでした');
+      },
+    );
   }
 
   const showChrome = view !== 'now';
@@ -1441,6 +1888,9 @@ export default function Home() {
           isSavingSettings={isSavingSettings}
           onSave={() => void saveSettings()}
           onOpenRoutine={() => setIsRoutineOpen(true)}
+          learningEnabled={learning.enabled}
+          learningSampleCount={learning.totalOutcomeCount}
+          onLearningEnabledChange={setLearningEnabled}
         />
       )}
 

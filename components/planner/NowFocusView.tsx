@@ -69,6 +69,8 @@ export function NowFocusView({
               </span>
               <p className="mt-10 text-xs font-semibold tracking-[0.1em] text-white/38">
                 いまは、これだけ
+                {(activeTask.segmentCount ?? 1) > 1 &&
+                  `・${activeTask.segmentIndex}/${activeTask.segmentCount}回目`}
               </p>
               <h1 className="mt-3 text-[clamp(2.3rem,9vw,4.5rem)] font-bold leading-[1.04] tracking-[-0.055em]">
                 {activeTask.title}

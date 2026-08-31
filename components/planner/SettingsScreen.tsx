@@ -1,6 +1,6 @@
 'use client';
 
-import { ChevronRight, Repeat2, Settings2 } from 'lucide-react';
+import { Brain, ChevronRight, Repeat2, Settings2 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { toTime } from '@/lib/planner-utils';
@@ -16,6 +16,9 @@ export function SettingsScreen({
   isSavingSettings,
   onSave,
   onOpenRoutine,
+  learningEnabled,
+  learningSampleCount,
+  onLearningEnabledChange,
 }: {
   settings: PlannerSettings;
   settingsStart: string;
@@ -26,6 +29,9 @@ export function SettingsScreen({
   isSavingSettings: boolean;
   onSave: () => void;
   onOpenRoutine: () => void;
+  learningEnabled: boolean;
+  learningSampleCount: number;
+  onLearningEnabledChange: (enabled: boolean) => void;
 }) {
   return (
     <div className="mx-auto max-w-[560px] px-4 pb-28 pt-6 sm:px-6">
@@ -89,6 +95,34 @@ export function SettingsScreen({
           className="mt-3 flex h-11 w-full items-center justify-center rounded-2xl bg-ink text-[13px] font-bold text-white transition hover:bg-ink/88 disabled:opacity-60"
         >
           {isSavingSettings ? '保存しています…' : '一日の活動時間を保存'}
+        </button>
+      </section>
+
+      <section className="mt-3 flex items-center gap-3 rounded-[20px] border border-ink/8 bg-surface px-4 py-3.5">
+        <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-coral-soft text-coral">
+          <Brain className="size-4" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <strong className="block text-[12px] text-ink">
+            実績に合わせて予定を調整
+          </strong>
+          <span className="mt-0.5 block text-[10px] leading-4 text-ink/42">
+            {learningSampleCount < 5
+              ? `あと${5 - learningSampleCount}件で、少しずつ学習を反映します`
+              : `${learningSampleCount}件の実績を、断定せず少しずつ反映中`}
+          </span>
+        </span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={learningEnabled}
+          aria-label="実績学習を切り替える"
+          onClick={() => onLearningEnabledChange(!learningEnabled)}
+          className={`relative h-7 w-12 shrink-0 rounded-full transition ${learningEnabled ? 'bg-mint' : 'bg-ink/15'}`}
+        >
+          <span
+            className={`absolute top-1 size-5 rounded-full bg-white shadow-sm transition-transform ${learningEnabled ? 'translate-x-6' : 'translate-x-1'}`}
+          />
         </button>
       </section>
 
