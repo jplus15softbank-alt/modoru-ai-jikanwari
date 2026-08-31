@@ -1,45 +1,48 @@
 import {
-  type DailyMetricRow,
-  type DailyPlanRow,
-  type DurationEstimateRow,
-  ensurePlannerSchema,
-  getPlannerDb,
-  type LearningSettingsRow,
-  type PlannerItemRow,
-  type PlannerSettingsRow,
-  type TaskEventRow,
-  type WeeklyTaskRow,
-} from '@/lib/planner-db';
-import {
   buildLearningSnapshot,
   inferTaskCategory,
   normalizeTaskKey,
 } from '@/lib/planner-learning';
+import { createClient } from '@/lib/supabase/server';
 
-export const runtime = 'edge';
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 
-function asText(value: unknown) {
+function text(value: unknown) {
   return typeof value === 'string' ? value : '';
 }
-
-function asPlanDate(value: unknown) {
-  const date = asText(value);
-  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '';
+function date(value: unknown) {
+  const valueText = text(value);
+  return /^\d{4}-\d{2}-\d{2}$/.test(valueText) ? valueText : '';
 }
-
-function asInteger(value: unknown, fallback = 0, min = 0, max = 1_000_000) {
+function integer(value: unknown, fallback = 0, min = 0, max = 1_000_000) {
   const number = Number(value);
   return Number.isFinite(number)
     ? Math.max(min, Math.min(max, Math.round(number)))
     : fallback;
 }
-
-function weekdayFromDate(planDate: string) {
+function weekday(planDate: string) {
   const [year, month, day] = planDate.split('-').map(Number);
   return new Date(year, month - 1, day).getDay();
 }
+function response(body: unknown, init?: ResponseInit) {
+  const result = Response.json(body, init);
+  result.headers.set('Cache-Control', 'private, no-store');
+  result.headers.set('Vary', 'Cookie');
+  return result;
+}
+function check<T extends { error: { message: string } | null }>(result: T) {
+  if (result.error) throw new Error(result.error.message);
+  return result;
+}
 
-const learningEventTypes = new Set([
+async function context() {
+  const supabase = await createClient();
+  const { data, error } = await supabase.auth.getUser();
+  return error || !data.user ? null : { supabase, user: data.user };
+}
+
+const eventTypes = new Set([
   'TASK_SCHEDULED',
   'TASK_STARTED',
   'TASK_PAUSED',
@@ -54,350 +57,279 @@ const learningEventTypes = new Set([
   'TASK_ACTION_UNDONE',
 ]);
 
-function sanitizeLearningEvent(value: unknown) {
+function sanitizeEvent(value: unknown, userId: string) {
   if (!value || typeof value !== 'object') return null;
   const event = value as Record<string, unknown>;
-  const clientEventId = asText(event.clientEventId).trim().slice(0, 120);
-  const eventType = asText(event.eventType).trim().slice(0, 60);
-  const planDate = asPlanDate(event.planDate);
-  const title = asText(event.title).trim().slice(0, 200);
-  if (!clientEventId || !learningEventTypes.has(eventType) || !planDate) {
-    return null;
-  }
-  const plannedMinutes = asInteger(event.plannedMinutes, 0, 0, 1440);
-  const activeMinutes = asInteger(event.activeMinutes, 0, 0, 2880);
-  const remainingMinutes = asInteger(event.remainingMinutes, 0, 0, 1440);
-  const taskId = asText(event.taskId).trim().slice(0, 120) || 'unknown';
-  const taskGroupId = asText(event.taskGroupId).trim().slice(0, 160) || taskId;
-  const outcome = asText(event.outcome).trim().slice(0, 40) || 'scheduled';
-  const category =
-    asText(event.category).trim().slice(0, 80) || inferTaskCategory(title);
-  const context =
-    event.context && typeof event.context === 'object' ? event.context : {};
+  const clientEventId = text(event.clientEventId).trim().slice(0, 120);
+  const eventType = text(event.eventType).trim().slice(0, 60);
+  const planDate = date(event.planDate);
+  const title = text(event.title).trim().slice(0, 200);
+  if (!clientEventId || !eventTypes.has(eventType) || !planDate) return null;
+  const plannedMinutes = integer(event.plannedMinutes, 0, 0, 1440);
+  const activeMinutes = integer(event.activeMinutes, 0, 0, 2880);
+  const taskId = text(event.taskId).trim().slice(0, 120) || 'unknown';
   return {
-    clientEventId,
-    relatedEventId: asText(event.relatedEventId).trim().slice(0, 120) || null,
-    planDate,
-    taskId,
-    taskGroupId,
+    user_id: userId,
+    client_event_id: clientEventId,
+    related_event_id: text(event.relatedEventId).trim().slice(0, 120) || null,
+    plan_date: planDate,
+    task_id: taskId,
+    task_group_id: text(event.taskGroupId).trim().slice(0, 160) || taskId,
     title,
-    titleKey: normalizeTaskKey(title),
-    category,
+    title_key: normalizeTaskKey(title),
+    category:
+      text(event.category).trim().slice(0, 80) || inferTaskCategory(title),
     priority: ['high', 'medium', 'low'].includes(String(event.priority))
       ? String(event.priority)
       : 'medium',
-    deadline: asText(event.deadline).trim().slice(0, 40) || null,
-    fixed: event.fixed ? 1 : 0,
-    plannedStart: asInteger(event.plannedStart, 0, 0, 2879),
-    plannedEnd: asInteger(event.plannedEnd, 0, 0, 2879),
-    plannedMinutes,
-    requestedMinutes: asInteger(
-      event.requestedMinutes,
-      plannedMinutes,
-      0,
-      1440,
-    ),
-    actualStartedAt: asText(event.actualStartedAt).trim().slice(0, 40) || null,
-    actualEndedAt: asText(event.actualEndedAt).trim().slice(0, 40) || null,
-    activeMinutes,
-    continuousMinutes: asInteger(
+    deadline: text(event.deadline).trim().slice(0, 40) || null,
+    fixed: Boolean(event.fixed),
+    planned_start: integer(event.plannedStart, 0, 0, 2879),
+    planned_end: integer(event.plannedEnd, 0, 0, 2879),
+    planned_minutes: plannedMinutes,
+    requested_minutes: integer(event.requestedMinutes, plannedMinutes, 0, 1440),
+    actual_started_at: text(event.actualStartedAt).trim().slice(0, 40) || null,
+    actual_ended_at: text(event.actualEndedAt).trim().slice(0, 40) || null,
+    active_minutes: activeMinutes,
+    continuous_minutes: integer(
       event.continuousMinutes,
       activeMinutes,
       0,
       1440,
     ),
-    remainingMinutes,
-    outcome,
-    stoppedEarly: event.stoppedEarly ? 1 : 0,
-    skipped: event.skipped ? 1 : 0,
-    becameUnknown: event.becameUnknown ? 1 : 0,
-    finishedEarly:
+    remaining_minutes: integer(event.remainingMinutes, 0, 0, 1440),
+    outcome: text(event.outcome).trim().slice(0, 40) || 'scheduled',
+    stopped_early: Boolean(event.stoppedEarly),
+    skipped: Boolean(event.skipped),
+    became_unknown: Boolean(event.becameUnknown),
+    finished_early:
       typeof event.finishedEarly === 'boolean'
         ? event.finishedEarly
-          ? 1
-          : 0
-        : activeMinutes > 0 && activeMinutes + 5 < plannedMinutes
-          ? 1
-          : 0,
+        : activeMinutes > 0 && activeMinutes + 5 < plannedMinutes,
     overran:
       typeof event.overran === 'boolean'
         ? event.overran
-          ? 1
-          : 0
-        : activeMinutes > plannedMinutes + 5
-          ? 1
-          : 0,
-    rescheduleCount: asInteger(event.rescheduleCount, 0, 0, 1000),
-    originalPosition: asInteger(event.originalPosition, 0, 0, 2879),
-    changedPosition: asInteger(event.changedPosition, 0, 0, 2879),
-    changeReason: asText(event.changeReason).trim().slice(0, 500) || null,
-    completedAfterReschedule: event.completedAfterReschedule ? 1 : 0,
-    dayPlannedMinutes: asInteger(event.dayPlannedMinutes, 0, 0, 20_000),
-    dayActualMinutes: asInteger(event.dayActualMinutes, 0, 0, 20_000),
-    weekday: weekdayFromDate(planDate),
-    timeBucket: asText(event.timeBucket).trim().slice(0, 20),
-    dayTaskCount: asInteger(event.dayTaskCount, 0, 0, 100),
-    dayClosed: event.dayClosed ? 1 : 0,
-    segmentIndex: asInteger(event.segmentIndex, 1, 1, 100),
-    segmentCount: asInteger(event.segmentCount, 1, 1, 100),
-    eventType,
-    occurredAt:
-      asText(event.occurredAt).trim().slice(0, 40) || new Date().toISOString(),
-    contextJson: JSON.stringify(context).slice(0, 4000),
+        : activeMinutes > plannedMinutes + 5,
+    reschedule_count: integer(event.rescheduleCount, 0, 0, 1000),
+    original_position: integer(event.originalPosition, 0, 0, 2879),
+    changed_position: integer(event.changedPosition, 0, 0, 2879),
+    change_reason: text(event.changeReason).trim().slice(0, 500) || null,
+    completed_after_reschedule: Boolean(event.completedAfterReschedule),
+    day_planned_minutes: integer(event.dayPlannedMinutes, 0, 0, 20_000),
+    day_actual_minutes: integer(event.dayActualMinutes, 0, 0, 20_000),
+    weekday: weekday(planDate),
+    time_bucket: text(event.timeBucket).trim().slice(0, 20),
+    day_task_count: integer(event.dayTaskCount, 0, 0, 100),
+    segment_index: integer(event.segmentIndex, 1, 1, 100),
+    segment_count: integer(event.segmentCount, 1, 1, 100),
+    event_type: eventType,
+    occurred_at:
+      text(event.occurredAt).trim().slice(0, 40) || new Date().toISOString(),
+    context_json:
+      event.context && typeof event.context === 'object' ? event.context : {},
+    dayClosed: Boolean(event.dayClosed),
   };
 }
 
-function learningEventStatement(
-  db: D1Database,
-  event: NonNullable<ReturnType<typeof sanitizeLearningEvent>>,
-) {
-  return db
-    .prepare(`INSERT OR IGNORE INTO task_events (
-      client_event_id, related_event_id, plan_date, task_id, task_group_id,
-      title, title_key, category, priority, deadline, fixed, planned_start,
-      planned_end, planned_minutes, requested_minutes, actual_started_at,
-      actual_ended_at, active_minutes, continuous_minutes, remaining_minutes,
-      outcome, stopped_early, skipped, became_unknown, finished_early, overran,
-      reschedule_count, original_position, changed_position, change_reason,
-      completed_after_reschedule, day_planned_minutes, day_actual_minutes,
-      weekday, time_bucket, day_task_count, segment_index, segment_count,
-      event_type, occurred_at, context_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(
-      event.clientEventId,
-      event.relatedEventId,
-      event.planDate,
-      event.taskId,
-      event.taskGroupId,
-      event.title,
-      event.titleKey,
-      event.category,
-      event.priority,
-      event.deadline,
-      event.fixed,
-      event.plannedStart,
-      event.plannedEnd,
-      event.plannedMinutes,
-      event.requestedMinutes,
-      event.actualStartedAt,
-      event.actualEndedAt,
-      event.activeMinutes,
-      event.continuousMinutes,
-      event.remainingMinutes,
-      event.outcome,
-      event.stoppedEarly,
-      event.skipped,
-      event.becameUnknown,
-      event.finishedEarly,
-      event.overran,
-      event.rescheduleCount,
-      event.originalPosition,
-      event.changedPosition,
-      event.changeReason,
-      event.completedAfterReschedule,
-      event.dayPlannedMinutes,
-      event.dayActualMinutes,
-      event.weekday,
-      event.timeBucket,
-      event.dayTaskCount,
-      event.segmentIndex,
-      event.segmentCount,
-      event.eventType,
-      event.occurredAt,
-      event.contextJson,
-    );
-}
-
-function sanitizePlanTasks(value: unknown) {
+function sanitizeTasks(value: unknown) {
   if (!Array.isArray(value)) return [];
   return value.slice(0, 100).flatMap((entry) => {
     if (!entry || typeof entry !== 'object') return [];
     const task = entry as Record<string, unknown>;
-    const title = asText(task.title).trim().slice(0, 200);
+    const title = text(task.title).trim().slice(0, 200);
     if (!title) return [];
-    const priority = ['high', 'medium', 'low'].includes(String(task.priority))
-      ? String(task.priority)
-      : 'medium';
-    const status = ['todo', 'done', 'skipped'].includes(String(task.status))
-      ? String(task.status)
-      : 'todo';
-    const duration = Math.max(5, Math.min(720, Number(task.duration) || 45));
-    const originalDuration = Math.max(
-      5,
-      Math.min(720, Number(task.originalDuration) || duration),
-    );
-    const fixedStart = Number.isFinite(Number(task.fixedStart))
-      ? Number(task.fixedStart)
-      : undefined;
+    const duration = integer(task.duration, 45, 5, 720);
+    const originalDuration = integer(task.originalDuration, duration, 5, 720);
+    const optionalNumber = (key: string, max = 2879) =>
+      Number.isFinite(Number(task[key]))
+        ? { [key]: integer(task[key], 0, 0, max) }
+        : {};
+    const optionalText = (key: string, max: number) =>
+      text(task[key]) ? { [key]: text(task[key]).slice(0, max) } : {};
     return [
       {
-        id: Number(task.id) || 0,
+        id: integer(task.id),
         title,
         duration,
         originalDuration,
-        priority,
+        priority: ['high', 'medium', 'low'].includes(String(task.priority))
+          ? String(task.priority)
+          : 'medium',
         fixed: Boolean(task.fixed),
-        ...(fixedStart === undefined ? {} : { fixedStart }),
-        start: Math.max(0, Math.min(2879, Number(task.start) || 0)),
-        end: Math.max(0, Math.min(2879, Number(task.end) || duration)),
-        status,
+        ...optionalNumber('fixedStart'),
+        start: integer(task.start, 0, 0, 2879),
+        end: integer(task.end, duration, 0, 2879),
+        status: ['todo', 'done', 'skipped'].includes(String(task.status))
+          ? String(task.status)
+          : 'todo',
         shortened: Boolean(task.shortened),
         tomorrow: Boolean(task.tomorrow),
         flexible: Boolean(task.flexible),
-        ...(Number.isFinite(Number(task.windowStart))
-          ? { windowStart: Number(task.windowStart) }
-          : {}),
-        ...(Number.isFinite(Number(task.windowEnd))
-          ? { windowEnd: Number(task.windowEnd) }
-          : {}),
-        ...(asText(task.changeReason)
-          ? { changeReason: asText(task.changeReason).slice(0, 300) }
-          : {}),
-        actualMinutes: Math.max(
-          0,
-          Math.min(2880, Number(task.actualMinutes) || 0),
-        ),
-        ...(asText(task.startedAt)
-          ? { startedAt: asText(task.startedAt).slice(0, 40) }
-          : {}),
+        ...optionalNumber('windowStart'),
+        ...optionalNumber('windowEnd'),
+        ...optionalText('changeReason', 300),
+        actualMinutes: integer(task.actualMinutes, 0, 0, 2880),
+        ...optionalText('startedAt', 40),
         isRunning: Boolean(task.isRunning),
-        ...(asText(task.completedAt)
-          ? { completedAt: asText(task.completedAt).slice(0, 40) }
-          : {}),
-        ...(asText(task.firstStartedAt)
-          ? { firstStartedAt: asText(task.firstStartedAt).slice(0, 40) }
-          : {}),
-        ...(asText(task.instanceId)
-          ? { instanceId: asText(task.instanceId).slice(0, 160) }
-          : {}),
-        ...(asText(task.category)
-          ? { category: asText(task.category).slice(0, 80) }
-          : {}),
-        ...(asText(task.deadline)
-          ? { deadline: asText(task.deadline).slice(0, 40) }
-          : {}),
-        ...(Number.isFinite(Number(task.originalStart))
-          ? { originalStart: Number(task.originalStart) }
-          : {}),
-        rescheduleCount: asInteger(task.rescheduleCount, 0, 0, 1000),
+        ...optionalText('completedAt', 40),
+        ...optionalText('firstStartedAt', 40),
+        ...optionalText('instanceId', 160),
+        ...optionalText('category', 80),
+        ...optionalText('deadline', 40),
+        ...optionalNumber('originalStart'),
+        rescheduleCount: integer(task.rescheduleCount, 0, 0, 1000),
         learningAdjusted: Boolean(task.learningAdjusted),
-        requestedDuration: asInteger(
+        requestedDuration: integer(
           task.requestedDuration,
           originalDuration,
           5,
           1440,
         ),
-        ...(Number.isFinite(Number(task.learnedPreferredStart))
-          ? { learnedPreferredStart: Number(task.learnedPreferredStart) }
-          : {}),
-        ...(Number.isFinite(Number(task.learnedPreferredEnd))
-          ? { learnedPreferredEnd: Number(task.learnedPreferredEnd) }
-          : {}),
-        segmentIndex: asInteger(task.segmentIndex, 1, 1, 100),
-        segmentCount: asInteger(task.segmentCount, 1, 1, 100),
+        ...optionalNumber('learnedPreferredStart'),
+        ...optionalNumber('learnedPreferredEnd'),
+        segmentIndex: integer(task.segmentIndex, 1, 1, 100),
+        segmentCount: integer(task.segmentCount, 1, 1, 100),
       },
     ];
   });
 }
 
-async function readPlanner(planDate = '', previousDate = '', weekKey = '') {
-  const db = getPlannerDb();
-  await ensurePlannerSchema(db);
+async function readPlanner(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  userId: string,
+  planDate = '',
+  previousDate = '',
+  weekKey = '',
+) {
+  const results = await Promise.all([
+    supabase
+      .from('tasks')
+      .select(
+        'id,title,duration,priority,fixed_start,recurrence,recurrence_days,favorite,use_count,last_used_at',
+      )
+      .eq('user_id', userId)
+      .order('favorite', { ascending: false })
+      .order('use_count', { ascending: false })
+      .order('last_used_at', { ascending: false })
+      .limit(20),
+    supabase
+      .from('user_settings')
+      .select('day_start,day_end')
+      .eq('user_id', userId)
+      .maybeSingle(),
+    planDate
+      ? supabase
+          .from('schedules')
+          .select('plan_date,tasks_json,input_text,updated_at')
+          .eq('user_id', userId)
+          .eq('plan_date', planDate)
+          .maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+    previousDate
+      ? supabase
+          .from('schedules')
+          .select('plan_date,tasks_json,input_text,updated_at')
+          .eq('user_id', userId)
+          .eq('plan_date', previousDate)
+          .maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+    weekKey
+      ? supabase
+          .from('weekly_tasks')
+          .select('id,week_key,title,duration,priority,created_at')
+          .eq('user_id', userId)
+          .eq('week_key', weekKey)
+          .order('created_at', { ascending: false })
+      : Promise.resolve({ data: [], error: null }),
+    supabase
+      .from('task_estimates')
+      .select(
+        'title,sample_count,total_planned,total_actual,last_actual,updated_at',
+      )
+      .eq('user_id', userId)
+      .order('updated_at', { ascending: false })
+      .limit(100),
+    supabase
+      .from('learning_settings')
+      .select('enabled')
+      .eq('user_id', userId)
+      .maybeSingle(),
+    supabase
+      .from('task_events')
+      .select(
+        'client_event_id,related_event_id,task_group_id,title,title_key,category,planned_minutes,requested_minutes,active_minutes,continuous_minutes,outcome,event_type,time_bucket,segment_index,segment_count,occurred_at',
+      )
+      .eq('user_id', userId)
+      .order('occurred_at', { ascending: false })
+      .limit(1200),
+    supabase
+      .from('daily_metrics')
+      .select('plan_date,planned_minutes,actual_minutes,task_count,is_closed')
+      .eq('user_id', userId)
+      .order('plan_date', { ascending: false })
+      .limit(180),
+  ]);
+  results.forEach(check);
   const [
-    itemsResult,
+    items,
     settings,
     dailyPlan,
     previousPlan,
-    weeklyResult,
-    estimatesResult,
+    weekly,
+    estimates,
     learningSettings,
-    eventsResult,
-    dailyMetricsResult,
-  ] = await Promise.all([
-    db
-      .prepare(`SELECT id, title, duration, priority, fixed_start, recurrence, recurrence_days,
-      favorite, use_count, last_used_at
-      FROM planner_items
-      ORDER BY favorite DESC, use_count DESC, last_used_at DESC
-      LIMIT 20`)
-      .all<PlannerItemRow>(),
-    db
-      .prepare(
-        'SELECT id, day_start, day_end FROM planner_settings WHERE id = 1',
-      )
-      .first<PlannerSettingsRow>(),
-    planDate
-      ? db
-          .prepare(
-            'SELECT plan_date, tasks_json, input_text, updated_at FROM daily_plans WHERE plan_date = ?',
-          )
-          .bind(planDate)
-          .first<DailyPlanRow>()
-      : Promise.resolve(null),
-    previousDate
-      ? db
-          .prepare(
-            'SELECT plan_date, tasks_json, input_text, updated_at FROM daily_plans WHERE plan_date = ?',
-          )
-          .bind(previousDate)
-          .first<DailyPlanRow>()
-      : Promise.resolve(null),
-    weekKey
-      ? db
-          .prepare(`SELECT id, week_key, title, duration, priority, created_at
-              FROM weekly_tasks WHERE week_key = ? ORDER BY created_at DESC, id DESC`)
-          .bind(weekKey)
-          .all<WeeklyTaskRow>()
-      : Promise.resolve({ results: [] as WeeklyTaskRow[] }),
-    db
-      .prepare(`SELECT title, sample_count, total_planned, total_actual, last_actual, updated_at
-          FROM planner_estimates ORDER BY updated_at DESC LIMIT 100`)
-      .all<DurationEstimateRow>(),
-    db
-      .prepare(
-        'SELECT id, enabled, updated_at FROM learning_settings WHERE id = 1',
-      )
-      .first<LearningSettingsRow>(),
-    db
-      .prepare(`SELECT client_event_id, related_event_id, task_group_id, title,
-        title_key, category, planned_minutes, requested_minutes, active_minutes,
-        continuous_minutes, outcome, event_type, time_bucket, segment_index,
-        segment_count, occurred_at
-        FROM task_events ORDER BY occurred_at DESC LIMIT 1200`)
-      .all<TaskEventRow>(),
-    db
-      .prepare(`SELECT plan_date, planned_minutes, actual_minutes, task_count, is_closed
-        FROM daily_metrics ORDER BY plan_date DESC LIMIT 180`)
-      .all<DailyMetricRow>(),
-  ]);
+    events,
+    metrics,
+  ] = results;
   return {
-    items: itemsResult.results,
-    settings: settings ?? { id: 1, day_start: 510, day_end: 1290 },
-    daily_plan: dailyPlan ?? null,
-    previous_plan: previousPlan ?? null,
-    weekly_tasks: weeklyResult.results,
-    estimates: estimatesResult.results,
+    items: (items.data ?? []).map((item: Record<string, unknown>) => ({
+      ...item,
+      favorite: item.favorite ? 1 : 0,
+      recurrence_days: JSON.stringify(item.recurrence_days ?? []),
+    })),
+    settings: settings.data ?? { day_start: 510, day_end: 1290 },
+    daily_plan: dailyPlan.data
+      ? {
+          ...dailyPlan.data,
+          tasks_json: JSON.stringify(dailyPlan.data.tasks_json ?? []),
+        }
+      : null,
+    previous_plan: previousPlan.data
+      ? {
+          ...previousPlan.data,
+          tasks_json: JSON.stringify(previousPlan.data.tasks_json ?? []),
+        }
+      : null,
+    weekly_tasks: weekly.data ?? [],
+    estimates: estimates.data ?? [],
     learning: buildLearningSnapshot(
-      eventsResult.results,
-      dailyMetricsResult.results,
-      Boolean(learningSettings?.enabled ?? 1),
+      (events.data ?? []) as Parameters<typeof buildLearningSnapshot>[0],
+      (metrics.data ?? []).map((row: Record<string, unknown>) => ({
+        ...row,
+        is_closed: row.is_closed ? 1 : 0,
+      })) as Parameters<typeof buildLearningSnapshot>[1],
+      Boolean(learningSettings.data?.enabled ?? true),
     ),
   };
 }
 
 export async function GET(request: Request) {
   try {
-    const planDate = asPlanDate(new URL(request.url).searchParams.get('date'));
-    const previousDate = asPlanDate(
-      new URL(request.url).searchParams.get('previousDate'),
+    const current = await context();
+    if (!current)
+      return response({ error: 'ログインが必要です' }, { status: 401 });
+    const url = new URL(request.url);
+    return response(
+      await readPlanner(
+        current.supabase,
+        current.user.id,
+        date(url.searchParams.get('date')),
+        date(url.searchParams.get('previousDate')),
+        date(url.searchParams.get('weekKey')),
+      ),
     );
-    const weekKey = asPlanDate(
-      new URL(request.url).searchParams.get('weekKey'),
-    );
-    return Response.json(await readPlanner(planDate, previousDate, weekKey));
   } catch (error) {
-    return Response.json(
+    return response(
       {
         error:
           error instanceof Error
@@ -411,370 +343,346 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    const current = await context();
+    if (!current)
+      return response({ error: 'ログインが必要です' }, { status: 401 });
+    const { supabase, user } = current;
     const body = (await request.json()) as Record<string, unknown>;
-    const db = getPlannerDb();
-    await ensurePlannerSchema(db);
-    const planDate = asPlanDate(body.date);
+    const planDate = date(body.date);
+    const now = new Date().toISOString();
 
     if (body.action === 'log_events') {
       const events = (Array.isArray(body.events) ? body.events : [])
         .slice(0, 100)
-        .map(sanitizeLearningEvent)
-        .filter(
-          (
-            event,
-          ): event is NonNullable<ReturnType<typeof sanitizeLearningEvent>> =>
-            Boolean(event),
+        .map((event) => sanitizeEvent(event, user.id))
+        .filter(Boolean) as Array<
+        NonNullable<ReturnType<typeof sanitizeEvent>>
+      >;
+      if (events.length) {
+        check(
+          await supabase.from('task_events').upsert(
+            events.map(({ dayClosed: _dayClosed, ...event }) => event),
+            { onConflict: 'user_id,client_event_id', ignoreDuplicates: true },
+          ),
         );
-      const metricEvents = new Map<string, (typeof events)[number]>();
-      for (const event of events) metricEvents.set(event.planDate, event);
-      const statements = [
-        ...events.map((event) => learningEventStatement(db, event)),
-        ...[...metricEvents.values()].map((event) =>
-          db
-            .prepare(`INSERT INTO daily_metrics
-              (plan_date, planned_minutes, actual_minutes, task_count, weekday, is_closed, updated_at)
-              VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
-              ON CONFLICT(plan_date) DO UPDATE SET
-                planned_minutes = excluded.planned_minutes,
-                actual_minutes = excluded.actual_minutes,
-                task_count = excluded.task_count,
-                weekday = excluded.weekday,
-                is_closed = MAX(daily_metrics.is_closed, excluded.is_closed),
-                updated_at = datetime('now')`)
-            .bind(
-              event.planDate,
-              event.dayPlannedMinutes,
-              event.dayActualMinutes,
-              event.dayTaskCount,
-              event.weekday,
-              event.dayClosed,
-            ),
-        ),
-      ];
-      if (statements.length) await db.batch(statements);
-      if (!body.returnLearning) return Response.json({ ok: true });
+        const byDate = new Map<string, (typeof events)[number]>();
+        events.forEach((event) => byDate.set(event.plan_date, event));
+        check(
+          await supabase.from('daily_metrics').upsert(
+            [...byDate.values()].map((event) => ({
+              user_id: user.id,
+              plan_date: event.plan_date,
+              planned_minutes: event.day_planned_minutes,
+              actual_minutes: event.day_actual_minutes,
+              task_count: event.day_task_count,
+              weekday: event.weekday,
+              is_closed: event.dayClosed,
+              updated_at: now,
+            })),
+            { onConflict: 'user_id,plan_date' },
+          ),
+        );
+      }
+      if (!body.returnLearning) return response({ ok: true });
     } else if (body.action === 'save_learning_settings') {
-      await db
-        .prepare(`INSERT INTO learning_settings (id, enabled, updated_at)
-          VALUES (1, ?, datetime('now'))
-          ON CONFLICT(id) DO UPDATE SET
-            enabled = excluded.enabled,
-            updated_at = datetime('now')`)
-        .bind(body.enabled ? 1 : 0)
-        .run();
+      check(
+        await supabase
+          .from('learning_settings')
+          .upsert(
+            {
+              user_id: user.id,
+              enabled: Boolean(body.enabled),
+              updated_at: now,
+            },
+            { onConflict: 'user_id' },
+          ),
+      );
     } else if (body.action === 'save_weekly_task') {
-      const weekKey = asPlanDate(body.weekKey);
-      const title = asText(body.title).trim().slice(0, 200);
-      if (!weekKey || !title) {
-        return Response.json(
+      const weekKey = date(body.weekKey);
+      const title = text(body.title).trim().slice(0, 200);
+      if (!weekKey || !title)
+        return response(
           { error: '今週の予定を入力してください' },
           { status: 400 },
         );
-      }
-      const duration = Math.max(5, Math.min(720, Number(body.duration) || 45));
-      const priority = ['high', 'medium', 'low'].includes(String(body.priority))
-        ? String(body.priority)
-        : 'medium';
-      await db
-        .prepare(`INSERT INTO weekly_tasks
-          (week_key, title, duration, priority, created_at)
-          VALUES (?, ?, ?, ?, datetime('now'))`)
-        .bind(weekKey, title, duration, priority)
-        .run();
+      check(
+        await supabase
+          .from('weekly_tasks')
+          .insert({
+            user_id: user.id,
+            week_key: weekKey,
+            title,
+            duration: integer(body.duration, 45, 5, 720),
+            priority: ['high', 'medium', 'low'].includes(String(body.priority))
+              ? body.priority
+              : 'medium',
+          }),
+      );
     } else if (body.action === 'delete_weekly_task') {
-      await db
-        .prepare('DELETE FROM weekly_tasks WHERE id = ?')
-        .bind(Number(body.id))
-        .run();
+      check(
+        await supabase
+          .from('weekly_tasks')
+          .delete()
+          .eq('user_id', user.id)
+          .eq('id', integer(body.id)),
+      );
     } else if (body.action === 'save_plan') {
-      if (!planDate) {
-        return Response.json(
-          { error: '日付が正しくありません' },
-          { status: 400 },
-        );
-      }
-      const tasks = sanitizePlanTasks(body.tasks);
-      const inputText = asText(body.inputText).slice(0, 20_000);
-      const plannedMinutes = tasks
-        .filter((task) => !task.tomorrow)
-        .reduce((sum, task) => sum + task.originalDuration, 0);
-      const actualMinutes = tasks.reduce(
-        (sum, task) => sum + task.actualMinutes,
-        0,
-      );
-      await db.batch([
-        db
-          .prepare(`INSERT INTO daily_plans (plan_date, tasks_json, input_text, updated_at)
-          VALUES (?, ?, ?, datetime('now'))
-          ON CONFLICT(plan_date) DO UPDATE SET
-            tasks_json = excluded.tasks_json,
-            input_text = excluded.input_text,
-            updated_at = datetime('now')`)
-          .bind(planDate, JSON.stringify(tasks), inputText),
-        db
-          .prepare(`INSERT INTO daily_metrics
-            (plan_date, planned_minutes, actual_minutes, task_count, weekday, is_closed, updated_at)
-            VALUES (?, ?, ?, ?, ?, 0, datetime('now'))
-            ON CONFLICT(plan_date) DO UPDATE SET
-              planned_minutes = excluded.planned_minutes,
-              actual_minutes = excluded.actual_minutes,
-              task_count = excluded.task_count,
-              weekday = excluded.weekday,
-              updated_at = datetime('now')`)
-          .bind(
-            planDate,
-            plannedMinutes,
-            actualMinutes,
-            tasks.length,
-            weekdayFromDate(planDate),
+      if (!planDate)
+        return response({ error: '日付が正しくありません' }, { status: 400 });
+      const tasks = sanitizeTasks(body.tasks);
+      const inputText = text(body.inputText).slice(0, 20_000);
+      check(
+        await supabase
+          .from('schedules')
+          .upsert(
+            {
+              user_id: user.id,
+              plan_date: planDate,
+              tasks_json: tasks,
+              input_text: inputText,
+              updated_at: now,
+            },
+            { onConflict: 'user_id,plan_date' },
           ),
-      ]);
-    } else if (body.action === 'record_actual') {
-      const title = asText(body.title).trim().slice(0, 200);
-      if (!title) {
-        return Response.json(
-          { error: '予定名が正しくありません' },
-          { status: 400 },
-        );
-      }
-      const planned = Math.max(5, Math.min(720, Number(body.planned) || 45));
-      const actual = Math.max(
-        1,
-        Math.min(1440, Number(body.actual) || planned),
       );
-      await db
-        .prepare(`INSERT INTO planner_estimates
-          (title, sample_count, total_planned, total_actual, last_actual, updated_at)
-          VALUES (?, 1, ?, ?, ?, datetime('now'))
-          ON CONFLICT(title) DO UPDATE SET
-            sample_count = planner_estimates.sample_count + 1,
-            total_planned = planner_estimates.total_planned + excluded.total_planned,
-            total_actual = planner_estimates.total_actual + excluded.total_actual,
-            last_actual = excluded.last_actual,
-            updated_at = datetime('now')`)
-        .bind(title, planned, actual, actual)
-        .run();
+      check(
+        await supabase
+          .from('daily_metrics')
+          .upsert(metric(user.id, planDate, tasks, false, now), {
+            onConflict: 'user_id,plan_date',
+          }),
+      );
+    } else if (body.action === 'record_actual') {
+      const title = text(body.title).trim().slice(0, 200);
+      if (!title)
+        return response({ error: '予定名が正しくありません' }, { status: 400 });
+      const planned = integer(body.planned, 45, 5, 720);
+      const actual = integer(body.actual, planned, 1, 1440);
+      const existing = check(
+        await supabase
+          .from('task_estimates')
+          .select('sample_count,total_planned,total_actual')
+          .eq('user_id', user.id)
+          .eq('title', title)
+          .maybeSingle(),
+      ).data;
+      check(
+        await supabase
+          .from('task_estimates')
+          .upsert(
+            {
+              user_id: user.id,
+              title,
+              sample_count: (existing?.sample_count ?? 0) + 1,
+              total_planned: (existing?.total_planned ?? 0) + planned,
+              total_actual: (existing?.total_actual ?? 0) + actual,
+              last_actual: actual,
+              updated_at: now,
+            },
+            { onConflict: 'user_id,title' },
+          ),
+      );
     } else if (body.action === 'organize_day') {
-      const currentDate = asPlanDate(body.currentDate);
-      const nextDate = asPlanDate(body.nextDate);
-      if (!currentDate || !nextDate) {
-        return Response.json(
+      const currentDate = date(body.currentDate);
+      const nextDate = date(body.nextDate);
+      if (!currentDate || !nextDate)
+        return response(
           { error: '整理する日付が正しくありません' },
           { status: 400 },
         );
-      }
-      const currentTasks = sanitizePlanTasks(body.currentTasks);
-      const nextTasks = sanitizePlanTasks(body.nextTasks);
-      const currentInput = asText(body.currentInput).slice(0, 20_000);
-      const nextInput = asText(body.nextInput).slice(0, 20_000);
-      const weeklyMoves = Array.isArray(body.weeklyMoves)
-        ? (body.weeklyMoves as Array<Record<string, unknown>>).slice(0, 50)
-        : [];
-      const statements = [
-        db
-          .prepare(`INSERT INTO daily_plans (plan_date, tasks_json, input_text, updated_at)
-            VALUES (?, ?, ?, datetime('now'))
-            ON CONFLICT(plan_date) DO UPDATE SET
-              tasks_json = excluded.tasks_json,
-              input_text = excluded.input_text,
-              updated_at = datetime('now')`)
-          .bind(currentDate, JSON.stringify(currentTasks), currentInput),
-        db
-          .prepare(`INSERT INTO daily_plans (plan_date, tasks_json, input_text, updated_at)
-            VALUES (?, ?, ?, datetime('now'))
-            ON CONFLICT(plan_date) DO UPDATE SET
-              tasks_json = excluded.tasks_json,
-              input_text = excluded.input_text,
-              updated_at = datetime('now')`)
-          .bind(nextDate, JSON.stringify(nextTasks), nextInput),
-        db
-          .prepare(`INSERT INTO daily_metrics
-            (plan_date, planned_minutes, actual_minutes, task_count, weekday, is_closed, updated_at)
-            VALUES (?, ?, ?, ?, ?, 1, datetime('now'))
-            ON CONFLICT(plan_date) DO UPDATE SET
-              planned_minutes = excluded.planned_minutes,
-              actual_minutes = excluded.actual_minutes,
-              task_count = excluded.task_count,
-              weekday = excluded.weekday,
-              is_closed = 1,
-              updated_at = datetime('now')`)
-          .bind(
-            currentDate,
-            currentTasks
-              .filter((task) => !task.tomorrow)
-              .reduce((sum, task) => sum + task.originalDuration, 0),
-            currentTasks.reduce((sum, task) => sum + task.actualMinutes, 0),
-            currentTasks.length,
-            weekdayFromDate(currentDate),
+      const currentTasks = sanitizeTasks(body.currentTasks);
+      const nextTasks = sanitizeTasks(body.nextTasks);
+      check(
+        await supabase.from('schedules').upsert(
+          [
+            {
+              user_id: user.id,
+              plan_date: currentDate,
+              tasks_json: currentTasks,
+              input_text: text(body.currentInput).slice(0, 20_000),
+              updated_at: now,
+            },
+            {
+              user_id: user.id,
+              plan_date: nextDate,
+              tasks_json: nextTasks,
+              input_text: text(body.nextInput).slice(0, 20_000),
+              updated_at: now,
+            },
+          ],
+          { onConflict: 'user_id,plan_date' },
+        ),
+      );
+      check(
+        await supabase
+          .from('daily_metrics')
+          .upsert(
+            [
+              metric(user.id, currentDate, currentTasks, true, now),
+              metric(user.id, nextDate, nextTasks, false, now),
+            ],
+            { onConflict: 'user_id,plan_date' },
           ),
-        db
-          .prepare(`INSERT INTO daily_metrics
-            (plan_date, planned_minutes, actual_minutes, task_count, weekday, is_closed, updated_at)
-            VALUES (?, ?, ?, ?, ?, 0, datetime('now'))
-            ON CONFLICT(plan_date) DO UPDATE SET
-              planned_minutes = excluded.planned_minutes,
-              actual_minutes = excluded.actual_minutes,
-              task_count = excluded.task_count,
-              weekday = excluded.weekday,
-              updated_at = datetime('now')`)
-          .bind(
-            nextDate,
-            nextTasks
-              .filter((task) => !task.tomorrow)
-              .reduce((sum, task) => sum + task.originalDuration, 0),
-            nextTasks.reduce((sum, task) => sum + task.actualMinutes, 0),
-            nextTasks.length,
-            weekdayFromDate(nextDate),
-          ),
-        ...weeklyMoves.flatMap((item) => {
-          const title = asText(item.title).trim().slice(0, 200);
-          if (!title) return [];
-          const weekKey = asPlanDate(item.weekKey);
-          if (!weekKey) return [];
-          const duration = Math.max(
-            5,
-            Math.min(720, Number(item.duration) || 45),
-          );
-          const priority = ['high', 'medium', 'low'].includes(
-            String(item.priority),
-          )
-            ? String(item.priority)
-            : 'medium';
-          return [
-            db
-              .prepare(`INSERT INTO weekly_tasks
-                (week_key, title, duration, priority, created_at)
-                VALUES (?, ?, ?, ?, datetime('now'))`)
-              .bind(weekKey, title, duration, priority),
-          ];
-        }),
-      ];
-      await db.batch(statements);
-    } else if (body.action === 'save_items') {
-      const incoming = Array.isArray(body.items)
-        ? (body.items as Array<Record<string, unknown>>)
-        : [];
-      const statements = incoming
-        .map((item) => {
-          const title = asText(item.title).trim();
-          const duration = Math.max(
-            5,
-            Math.min(720, Number(item.duration) || 45),
-          );
-          const priority = ['high', 'medium', 'low'].includes(
-            String(item.priority),
-          )
-            ? String(item.priority)
-            : 'medium';
-          const fixedStart =
-            item.fixedStart === null || item.fixedStart === undefined
-              ? null
-              : Number(item.fixedStart);
-          return db
-            .prepare(`INSERT INTO planner_items
-          (title, duration, priority, fixed_start, recurrence, recurrence_days, favorite, use_count, last_used_at)
-          VALUES (?, ?, ?, ?, 'none', '[]', 0, 1, datetime('now'))
-          ON CONFLICT(title) DO UPDATE SET
-            duration = excluded.duration,
-            priority = excluded.priority,
-            fixed_start = excluded.fixed_start,
-            use_count = planner_items.use_count + 1,
-            last_used_at = datetime('now')`)
-            .bind(title, duration, priority, fixedStart);
-        })
-        .filter((_, index) => asText(incoming[index]?.title).trim());
-      if (statements.length) await db.batch(statements);
-    } else if (body.action === 'save_item') {
-      const title = asText(body.title).trim();
-      if (!title)
-        return Response.json(
-          { error: '予定名を入力してください' },
-          { status: 400 },
-        );
-      const duration = Math.max(5, Math.min(720, Number(body.duration) || 45));
-      const priority = ['high', 'medium', 'low'].includes(String(body.priority))
-        ? String(body.priority)
-        : 'medium';
-      const fixedStart =
-        body.fixedStart === null || body.fixedStart === undefined
-          ? null
-          : Number(body.fixedStart);
-      const recurrence = ['none', 'daily', 'weekdays', 'custom'].includes(
-        String(body.recurrence),
+      );
+      const weeklyRows = (
+        Array.isArray(body.weeklyMoves)
+          ? (body.weeklyMoves as Array<Record<string, unknown>>)
+          : []
       )
-        ? String(body.recurrence)
-        : 'none';
-      const recurrenceDays = Array.isArray(body.recurrenceDays)
-        ? JSON.stringify(body.recurrenceDays)
-        : '[]';
-      const favorite = body.favorite ? 1 : 0;
-      await db
-        .prepare(`INSERT INTO planner_items
-        (title, duration, priority, fixed_start, recurrence, recurrence_days, favorite, use_count, last_used_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 1, datetime('now'))
-        ON CONFLICT(title) DO UPDATE SET
-          duration = excluded.duration,
-          priority = excluded.priority,
-          fixed_start = excluded.fixed_start,
-          recurrence = CASE WHEN excluded.recurrence = 'none' THEN planner_items.recurrence ELSE excluded.recurrence END,
-          recurrence_days = CASE WHEN excluded.recurrence = 'none' THEN planner_items.recurrence_days ELSE excluded.recurrence_days END,
-          favorite = CASE WHEN excluded.favorite = 1 THEN 1 ELSE planner_items.favorite END,
-          use_count = planner_items.use_count + 1,
-          last_used_at = datetime('now')`)
-        .bind(
-          title,
-          duration,
-          priority,
-          fixedStart,
-          recurrence,
-          recurrenceDays,
-          favorite,
-        )
-        .run();
+        .slice(0, 50)
+        .flatMap((item) => {
+          const title = text(item.title).trim().slice(0, 200);
+          const weekKey = date(item.weekKey);
+          return title && weekKey
+            ? [
+                {
+                  user_id: user.id,
+                  week_key: weekKey,
+                  title,
+                  duration: integer(item.duration, 45, 5, 720),
+                  priority: ['high', 'medium', 'low'].includes(
+                    String(item.priority),
+                  )
+                    ? item.priority
+                    : 'medium',
+                },
+              ]
+            : [];
+        });
+      if (weeklyRows.length)
+        check(await supabase.from('weekly_tasks').insert(weeklyRows));
+    } else if (body.action === 'save_items' || body.action === 'save_item') {
+      const incoming =
+        body.action === 'save_items' && Array.isArray(body.items)
+          ? (body.items as Array<Record<string, unknown>>)
+          : [body];
+      if (body.action === 'save_item' && !text(body.title).trim())
+        return response({ error: '予定名を入力してください' }, { status: 400 });
+      for (const item of incoming.slice(0, 50))
+        await saveItem(supabase, user.id, item, now);
     } else if (body.action === 'toggle_favorite') {
-      await db
-        .prepare('UPDATE planner_items SET favorite = ? WHERE id = ?')
-        .bind(body.favorite ? 1 : 0, Number(body.id))
-        .run();
+      check(
+        await supabase
+          .from('tasks')
+          .update({ favorite: Boolean(body.favorite) })
+          .eq('user_id', user.id)
+          .eq('id', integer(body.id)),
+      );
     } else if (body.action === 'delete_item') {
-      await db
-        .prepare('DELETE FROM planner_items WHERE id = ?')
-        .bind(Number(body.id))
-        .run();
+      check(
+        await supabase
+          .from('tasks')
+          .delete()
+          .eq('user_id', user.id)
+          .eq('id', integer(body.id)),
+      );
     } else if (body.action === 'save_settings') {
-      const dayStart = Math.max(
-        0,
-        Math.min(1435, Number(body.dayStart) || 510),
-      );
-      const requestedEnd = Math.max(
-        0,
-        Math.min(2879, Number(body.dayEnd) || 1290),
-      );
-      const overnightEnd =
-        requestedEnd <= dayStart ? requestedEnd + 1440 : requestedEnd;
+      const dayStart = integer(body.dayStart, 510, 0, 1435);
+      const requestedEnd = integer(body.dayEnd, 1290, 0, 2879);
       const dayEnd = Math.max(
         dayStart + 30,
-        Math.min(dayStart + 1440, overnightEnd),
+        Math.min(
+          dayStart + 1440,
+          requestedEnd <= dayStart ? requestedEnd + 1440 : requestedEnd,
+        ),
       );
-      await db
-        .prepare(`INSERT INTO planner_settings (id, day_start, day_end) VALUES (1, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET day_start = excluded.day_start, day_end = excluded.day_end`)
-        .bind(dayStart, dayEnd)
-        .run();
-    } else {
-      return Response.json({ error: '未対応の操作です' }, { status: 400 });
-    }
+      check(
+        await supabase
+          .from('user_settings')
+          .upsert(
+            {
+              user_id: user.id,
+              day_start: dayStart,
+              day_end: dayEnd,
+              updated_at: now,
+            },
+            { onConflict: 'user_id' },
+          ),
+      );
+    } else return response({ error: '未対応の操作です' }, { status: 400 });
 
-    return Response.json(
-      await readPlanner(planDate, '', asPlanDate(body.weekKey)),
+    return response(
+      await readPlanner(supabase, user.id, planDate, '', date(body.weekKey)),
     );
   } catch (error) {
-    return Response.json(
+    return response(
       {
         error: error instanceof Error ? error.message : '保存できませんでした',
       },
       { status: 500 },
     );
   }
+}
+
+function metric(
+  userId: string,
+  planDate: string,
+  tasks: ReturnType<typeof sanitizeTasks>,
+  closed: boolean,
+  now: string,
+) {
+  return {
+    user_id: userId,
+    plan_date: planDate,
+    planned_minutes: tasks
+      .filter((task) => !task.tomorrow)
+      .reduce((sum, task) => sum + task.originalDuration, 0),
+    actual_minutes: tasks.reduce((sum, task) => sum + task.actualMinutes, 0),
+    task_count: tasks.length,
+    weekday: weekday(planDate),
+    is_closed: closed,
+    updated_at: now,
+  };
+}
+
+async function saveItem(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  userId: string,
+  item: Record<string, unknown>,
+  now: string,
+) {
+  const title = text(item.title).trim().slice(0, 200);
+  if (!title) return;
+  const existing = check(
+    await supabase
+      .from('tasks')
+      .select('id,recurrence,recurrence_days,favorite,use_count')
+      .eq('user_id', userId)
+      .eq('title', title)
+      .maybeSingle(),
+  ).data;
+  const recurrence = ['none', 'daily', 'weekdays', 'custom'].includes(
+    String(item.recurrence),
+  )
+    ? String(item.recurrence)
+    : 'none';
+  check(
+    await supabase.from('tasks').upsert(
+      {
+        ...(existing?.id ? { id: existing.id } : {}),
+        user_id: userId,
+        title,
+        duration: integer(item.duration, 45, 5, 720),
+        priority: ['high', 'medium', 'low'].includes(String(item.priority))
+          ? item.priority
+          : 'medium',
+        fixed_start:
+          item.fixedStart === null || item.fixedStart === undefined
+            ? null
+            : integer(item.fixedStart, 0, 0, 2879),
+        recurrence:
+          recurrence === 'none' ? (existing?.recurrence ?? 'none') : recurrence,
+        recurrence_days:
+          recurrence === 'none'
+            ? (existing?.recurrence_days ?? [])
+            : Array.isArray(item.recurrenceDays)
+              ? item.recurrenceDays
+              : [],
+        favorite: Boolean(item.favorite) || Boolean(existing?.favorite),
+        use_count: (existing?.use_count ?? 0) + 1,
+        last_used_at: now,
+      },
+      { onConflict: 'user_id,title' },
+    ),
+  );
 }

@@ -252,6 +252,10 @@ export default function Home() {
         `/api/planner?date=${encodeURIComponent(date)}&previousDate=${encodeURIComponent(previousPlanKey(date))}&weekKey=${encodeURIComponent(currentWeekKey())}`,
         { cache: 'no-store' },
       );
+      if (response.status === 401) {
+        window.location.replace('/login');
+        return;
+      }
       if (!response.ok) return;
       const data = (await response.json()) as PlannerPayload;
       setSavedItems(
@@ -360,6 +364,10 @@ export default function Home() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
+    if (response.status === 401) {
+      window.location.replace('/login');
+      throw new Error('session expired');
+    }
     if (!response.ok) throw new Error('save failed');
     await loadPlanner({ restorePlan: false });
   }
@@ -375,6 +383,10 @@ export default function Home() {
       }),
     })
       .then((response) => {
+        if (response.status === 401) {
+          window.location.replace('/login');
+          return;
+        }
         if (!response.ok) throw new Error('save failed');
       })
       .catch(() =>
@@ -712,6 +724,10 @@ export default function Home() {
       }),
     })
       .then(async (response) => {
+        if (response.status === 401) {
+          window.location.replace('/login');
+          return;
+        }
         if (!response.ok) throw new Error('event save failed');
         if (refresh) {
           const data = (await response.json()) as PlannerPayload;
@@ -791,6 +807,10 @@ export default function Home() {
       body: JSON.stringify({ action: 'delete_item', id: item.id }),
     })
       .then((response) => {
+        if (response.status === 401) {
+          window.location.replace('/login');
+          return;
+        }
         if (!response.ok) throw new Error('delete failed');
       })
       .catch(() => {
@@ -816,6 +836,10 @@ export default function Home() {
       }),
     })
       .then((response) => {
+        if (response.status === 401) {
+          window.location.replace('/login');
+          return;
+        }
         if (!response.ok) throw new Error('delete failed');
       })
       .catch(() => {
@@ -1089,6 +1113,10 @@ export default function Home() {
         `/api/planner?date=${encodeURIComponent(tomorrowDate)}&previousDate=${encodeURIComponent(planDateRef.current)}&weekKey=${encodeURIComponent(currentWeekKey())}`,
         { cache: 'no-store' },
       );
+      if (response.status === 401) {
+        window.location.replace('/login');
+        return;
+      }
       if (!response.ok) throw new Error('load failed');
       const tomorrowData = (await response.json()) as PlannerPayload;
       const storedTomorrowTasks = tomorrowData.daily_plan
@@ -1159,6 +1187,10 @@ export default function Home() {
           weekKey: currentWeekKey(),
         }),
       });
+      if (saveResponse.status === 401) {
+        window.location.replace('/login');
+        return;
+      }
       if (!saveResponse.ok) throw new Error('save failed');
       logTaskEvents(
         unfinished.map((task) => {

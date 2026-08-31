@@ -1,6 +1,6 @@
 'use client';
 
-import { Brain, ChevronRight, Repeat2, Settings2 } from 'lucide-react';
+import { Brain, ChevronRight, LogOut, Repeat2, Settings2 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { toTime } from '@/lib/planner-utils';
@@ -143,6 +143,15 @@ export function SettingsScreen({
         </span>
         <ChevronRight className="size-4 shrink-0 text-mint-dark/50" />
       </button>
+
+      <form action="/auth/signout" method="post" className="mt-3">
+        <button
+          type="submit"
+          className="flex h-11 w-full items-center justify-center gap-2 rounded-2xl border border-ink/10 bg-surface text-[12px] font-bold text-text-secondary transition hover:border-coral/30 hover:text-coral"
+        >
+          <LogOut className="size-4" /> ログアウト
+        </button>
+      </form>
     </div>
   );
 }
