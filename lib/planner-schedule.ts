@@ -72,6 +72,26 @@ export function toPlanningMinutes(total: number, settings: PlannerSettings) {
 export function cloneTasks(items: Task[]) {
   return items.map((task) => ({ ...task }));
 }
+export function hasFixedTimeOverlap(items: Task[]) {
+  const fixedTasks = items.filter(
+    (task) =>
+      task.status === 'todo' &&
+      !task.tomorrow &&
+      task.fixed &&
+      task.fixedStart !== undefined,
+  );
+  return items.some(
+    (task) =>
+      task.status === 'todo' &&
+      !task.tomorrow &&
+      !task.fixed &&
+      fixedTasks.some((fixed) => {
+        const fixedStart = fixed.fixedStart ?? fixed.start;
+        const fixedEnd = fixedStart + fixed.originalDuration;
+        return task.start < fixedEnd && task.end > fixedStart;
+      }),
+  );
+}
 export function priorityFromLine(line: string): Priority {
   return /最優先|重要|優先度高/.test(line)
     ? 'high'
@@ -237,6 +257,22 @@ export function buildSchedule(
         item.fixedStart >= from,
     )
     .sort((a, b) => (a.fixedStart ?? 0) - (b.fixedStart ?? 0));
+  function advancePastFixedBlocks(value: number) {
+    let next = value;
+    for (let index = 0; index <= fixedFuture.length; index += 1) {
+      const blockingFixed = fixedFuture.find((fixed) => {
+        const start = fixed.fixedStart ?? 0;
+        const end = start + fixed.originalDuration + 10;
+        return start <= next && next < end;
+      });
+      if (!blockingFixed) break;
+      next =
+        (blockingFixed.fixedStart ?? next) +
+        blockingFixed.originalDuration +
+        10;
+    }
+    return next;
+  }
   const priorityRank: Record<Priority, number> = { high: 0, medium: 1, low: 2 };
   const orderedItems = [
     ...items.filter((item) => item.status !== 'todo'),
@@ -294,17 +330,26 @@ export function buildSchedule(
       }
     }
     if (!tomorrow) {
-      const nextFixed = fixedFuture.find(
-        (fixed) => (fixed.fixedStart ?? 0) > cursor,
-      );
-      if (nextFixed && cursor + duration > (nextFixed.fixedStart ?? dayEnd)) {
+      cursor = advancePastFixedBlocks(cursor);
+      for (let index = 0; index <= fixedFuture.length; index += 1) {
+        const nextFixed = fixedFuture.find(
+          (fixed) => (fixed.fixedStart ?? 0) >= cursor,
+        );
+        if (
+          !nextFixed ||
+          cursor + duration + 10 <= (nextFixed.fixedStart ?? dayEnd)
+        ) {
+          break;
+        }
         const available = (nextFixed.fixedStart ?? dayEnd) - cursor - 10;
         if (available >= 20 && item.priority !== 'high') {
           duration = available;
           shortened = true;
-        } else {
-          cursor = (nextFixed.fixedStart ?? cursor) + nextFixed.duration + 10;
+          break;
         }
+        cursor = advancePastFixedBlocks(
+          (nextFixed.fixedStart ?? cursor) + nextFixed.originalDuration + 10,
+        );
       }
       if (
         item.flexible &&

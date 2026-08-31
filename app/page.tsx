@@ -29,6 +29,7 @@ import {
   buildSchedule,
   cloneTasks,
   currentWeekKey,
+  hasFixedTimeOverlap,
   isPlanningDayGap,
   parseTasks,
   planDateKey,
@@ -208,7 +209,11 @@ export default function Home() {
           date === resolvedPlanDate &&
           isPlanningDayGap(currentMinutes, nextSettings) &&
           validTasks.some((task) => task.status === 'todo' && task.tomorrow);
-        const restoredTodayTasks = shouldRepairOvernightGap
+        const shouldRepairFixedOverlap =
+          date === resolvedPlanDate && hasFixedTimeOverlap(validTasks);
+        const shouldRepairSchedule =
+          shouldRepairOvernightGap || shouldRepairFixedOverlap;
+        const restoredTodayTasks = shouldRepairSchedule
           ? buildSchedule(
               validTasks.map((task) =>
                 task.status === 'todo' ? { ...task, tomorrow: false } : task,
@@ -240,12 +245,14 @@ export default function Home() {
         setUndoSnapshot(null);
         setNotice(
           restoredTodayTasks.length > 0
-            ? shouldRepairOvernightGap
-              ? '夜型設定に合わせて、今日の予定を正しい位置へ戻しました'
+            ? shouldRepairSchedule
+              ? shouldRepairFixedOverlap
+                ? '固定予定と重ならないよう、今日の予定を並べ直しました'
+                : '夜型設定に合わせて、今日の予定を正しい位置へ戻しました'
               : '保存していた時間割を復元しました'
             : 'やることを書いて、時間割をつくりましょう',
         );
-        if (shouldRepairOvernightGap) {
+        if (shouldRepairSchedule) {
           saveTodayPlan(restoredTodayTasks, data.daily_plan?.input_text ?? '');
         }
       }
