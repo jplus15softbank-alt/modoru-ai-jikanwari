@@ -45,11 +45,24 @@ export async function signUp(formData: FormData) {
     password,
     options: { emailRedirectTo: `${siteUrl.replace(/\/$/, '')}/auth/confirm` },
   });
-  if (error)
+  if (error) {
+    if (error.status === 429 || error.code === 'over_email_send_rate_limit') {
+      loginRedirect(
+        'message',
+        '確認メールは送信済みです。1分ほど待ってから受信箱をご確認ください',
+      );
+    }
+    if (error.code === 'email_exists' || error.code === 'user_already_exists') {
+      loginRedirect(
+        'message',
+        'このメールアドレスは登録済みです。確認メールを完了後、ログインしてください',
+      );
+    }
     loginRedirect(
       'error',
       '登録できませんでした。別のメールアドレスをお試しください',
     );
+  }
   if (data.session) redirect('/');
   loginRedirect(
     'message',

@@ -1,5 +1,6 @@
 import { LogIn, Sparkles } from 'lucide-react';
 import { signIn, signUp } from '@/app/login/actions';
+import { SubmitButton } from '@/app/login/submit-button';
 
 export const dynamic = 'force-dynamic';
 
@@ -67,18 +68,20 @@ export default async function LoginPage({
               className="mt-1.5 h-12 w-full rounded-2xl border border-ink/10 bg-paper px-4 text-base outline-none transition focus:border-mint focus:ring-2 focus:ring-mint/15"
             />
           </label>
-          <button
-            formAction={signIn}
+          <SubmitButton
+            action={signIn}
+            pendingLabel="送信中…"
             className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-ink text-sm font-bold text-white transition hover:bg-ink/88"
           >
             <LogIn className="size-4" /> ログイン
-          </button>
-          <button
-            formAction={signUp}
+          </SubmitButton>
+          <SubmitButton
+            action={signUp}
+            pendingLabel="登録中…"
             className="h-12 w-full rounded-2xl border border-mint/30 bg-mint-soft text-sm font-bold text-mint-dark transition hover:border-mint/55"
           >
             はじめての方は新規登録
-          </button>
+          </SubmitButton>
         </form>
         <p className="mt-4 text-center text-[10px] leading-5 text-text-muted">
           公開β版です。重要な機密情報は予定名に入力しないでください。
