@@ -60,12 +60,12 @@ export function RescheduleSheet({
             />
           </label>
 
-          <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
+          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
             {examples.map((example) => (
               <button
                 key={example}
                 onClick={() => onInputChange(example)}
-                className="min-h-10 shrink-0 rounded-full border border-ink/8 bg-surface px-3 text-[11px] font-semibold text-ink/58 transition hover:border-coral/30 hover:bg-coral-soft hover:text-coral"
+                className="min-h-10 rounded-2xl border border-ink/8 bg-surface px-3 py-2 text-[11px] font-semibold leading-snug text-ink/58 transition hover:border-coral/30 hover:bg-coral-soft hover:text-coral"
               >
                 {example}
               </button>

@@ -51,7 +51,7 @@ export function TodayScreen({
   onEndDay: () => void;
 }) {
   const [showSchedule, setShowSchedule] = useState(false);
-  const currentTaskId = activeTask?.isRunning ? activeTask.id : undefined;
+  const currentTaskId = activeTask?.id;
   const nextTask = tasks.find(
     (task) =>
       task.status === 'todo' &&

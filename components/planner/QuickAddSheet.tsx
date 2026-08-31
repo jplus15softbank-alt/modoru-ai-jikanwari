@@ -149,18 +149,11 @@ export function QuickAddSheet({
                       <span className="block truncate text-[11px] font-semibold text-ink/68">
                         {draft.title}
                       </span>
-                      <span
-                        className={cn(
-                          'mt-0.5 block text-[9px] font-semibold',
-                          draft.timingLabel.startsWith('固定')
-                            ? 'text-coral'
-                            : draft.timingLabel.startsWith('柔軟')
-                              ? 'text-mint-dark'
-                              : 'text-ink/30',
-                        )}
-                      >
-                        {draft.timingLabel}
-                      </span>
+                      {draft.timingLabel ? (
+                        <span className="mt-0.5 block text-[9px] font-semibold text-ink/40">
+                          {draft.timingLabel}
+                        </span>
+                      ) : null}
                       {draft.estimateLabel && (
                         <button
                           type="button"

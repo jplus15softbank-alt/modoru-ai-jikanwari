@@ -125,7 +125,7 @@ export function TimelineItem({
           </h3>
           {active && task.status === 'todo' && (
             <span className="shrink-0 rounded-full bg-coral-soft px-2 py-0.5 text-[9px] font-bold text-coral">
-              取り組み中
+              いまやる
             </span>
           )}
           {skipped && (

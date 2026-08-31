@@ -41,17 +41,9 @@ export function PlanScreen({
       <div className="mt-4">
         <DateStrip selectedDate={selectedDate} onChange={onDateChange} />
       </div>
-      <div className="mt-4 flex flex-wrap items-center gap-3 text-[10px] font-semibold text-ink/45">
-        <span className="flex items-center gap-1.5">
-          <span className="size-2 rounded-full bg-coral" /> 固定
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="size-2 rounded-full bg-mint" /> 柔軟
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="size-2 rounded-full bg-ink/30" /> おまかせ
-        </span>
-      </div>
+      <p className="mt-4 text-[10px] font-medium leading-relaxed text-ink/45">
+        固定は動かさず、時間帯指定はその範囲内で調整します。
+      </p>
       <div className="mt-5 rounded-[22px] border border-ink/8 bg-surface-subtle px-3 py-3 sm:px-5 sm:py-4">
         {tasks.length === 0 ? (
           <EmptyState onAdd={onOpenQuickAdd} />
