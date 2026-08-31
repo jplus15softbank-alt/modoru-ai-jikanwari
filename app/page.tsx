@@ -29,6 +29,7 @@ import {
   buildSchedule,
   cloneTasks,
   currentWeekKey,
+  isPlanningDayGap,
   parseTasks,
   planDateKey,
   previousPlanKey,
@@ -200,6 +201,24 @@ export default function Home() {
         const validTasks = Array.isArray(restoredTasks)
           ? (restoredTasks as Task[])
           : [];
+        const currentDate = new Date();
+        const currentMinutes =
+          currentDate.getHours() * 60 + currentDate.getMinutes();
+        const shouldRepairOvernightGap =
+          date === resolvedPlanDate &&
+          isPlanningDayGap(currentMinutes, nextSettings) &&
+          validTasks.some((task) => task.status === 'todo' && task.tomorrow);
+        const restoredTodayTasks = shouldRepairOvernightGap
+          ? buildSchedule(
+              validTasks.map((task) =>
+                task.status === 'todo' ? { ...task, tomorrow: false } : task,
+              ),
+              toPlanningMinutes(currentMinutes, nextSettings),
+              undefined,
+              nextSettings.dayStart,
+              nextSettings.dayEnd,
+            )
+          : validTasks;
         const previousTasks = data.previous_plan
           ? (JSON.parse(data.previous_plan.tasks_json) as unknown)
           : [];
@@ -211,19 +230,24 @@ export default function Home() {
         planDateRef.current = date;
         setSelectedPlanDate(date);
         setQuickAddDate(date);
-        setTasks(validTasks);
+        setTasks(restoredTodayTasks);
         setCarryoverTasks(
-          validTasks.length === 0 && date === resolvedPlanDate
+          restoredTodayTasks.length === 0 && date === resolvedPlanDate
             ? unfinishedPreviousTasks
             : [],
         );
         setInput(data.daily_plan?.input_text ?? '');
         setUndoSnapshot(null);
         setNotice(
-          validTasks.length > 0
-            ? '保存していた時間割を復元しました'
+          restoredTodayTasks.length > 0
+            ? shouldRepairOvernightGap
+              ? '夜型設定に合わせて、今日の予定を正しい位置へ戻しました'
+              : '保存していた時間割を復元しました'
             : 'やることを書いて、時間割をつくりましょう',
         );
+        if (shouldRepairOvernightGap) {
+          saveTodayPlan(restoredTodayTasks, data.daily_plan?.input_text ?? '');
+        }
       }
     } catch {
       /* 保存なしでも時間割は利用可能 */

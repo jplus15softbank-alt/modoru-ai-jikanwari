@@ -56,9 +56,16 @@ export function currentWeekKey() {
 export function roundToFive(total: number) {
   return Math.ceil(total / 5) * 5;
 }
+export function isPlanningDayGap(total: number, settings: PlannerSettings) {
+  return (
+    settings.dayEnd > 1440 &&
+    total >= settings.dayEnd - 1440 &&
+    total < settings.dayStart
+  );
+}
 export function toPlanningMinutes(total: number, settings: PlannerSettings) {
   if (total >= 1440) return total;
-  return settings.dayEnd > 1440 && total < settings.dayStart
+  return settings.dayEnd > 1440 && total < settings.dayEnd - 1440
     ? total + 1440
     : total;
 }
