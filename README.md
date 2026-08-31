@@ -2,6 +2,10 @@
 
 予定が崩れても、現在時刻から「今やること」と残りの予定を組み直す日本語Webアプリです。
 
+公開β版: https://modoru-ai-jikanwari.vercel.app
+
+GitHub: https://github.com/jplus15softbank-alt/modoru-ai-jikanwari
+
 公開β版は Next.js、Supabase Auth/Postgres、Vercel を前提にしています。ログインした利用者の予定・タスク・実績・学習データは `user_id` ごとに分離され、SupabaseのRow Level Security（RLS）でも本人以外からの読み書きを拒否します。
 
 ## 構成
