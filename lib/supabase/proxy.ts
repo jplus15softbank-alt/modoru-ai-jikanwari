@@ -24,6 +24,7 @@ export async function updateSession(request: NextRequest) {
   const isPublicRoute =
     request.nextUrl.pathname.startsWith('/login') ||
     request.nextUrl.pathname.startsWith('/auth/') ||
+    request.nextUrl.pathname.startsWith('/hype') ||
     request.nextUrl.pathname.startsWith('/api/health');
 
   if (
