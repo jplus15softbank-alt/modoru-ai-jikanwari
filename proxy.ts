@@ -1,7 +1,20 @@
-import type { NextRequest } from 'next/server';
+import { NextResponse, type NextRequest } from 'next/server';
 import { updateSession } from '@/lib/supabase/proxy';
 
+const PUBLIC_PREFIXES = ['/grow', '/api/grow'];
+
 export async function proxy(request: NextRequest) {
+  const { pathname } = request.nextUrl;
+
+  // 成長アプリは端末内保存だけで完結するため、ログインを必須にしない。
+  if (
+    PUBLIC_PREFIXES.some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+    )
+  ) {
+    return NextResponse.next({ request });
+  }
+
   return updateSession(request);
 }
 

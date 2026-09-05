@@ -233,3 +233,100 @@ main > *:not(.ambient) {
     scroll-behavior: auto !important;
   }
 }
+
+/* --- 成長アプリ（/grow）専用のスタイル --------------------------------- */
+
+.grow-app {
+  --grow-bg: #fbf8f2;
+  --grow-surface: #ffffff;
+  --grow-ink: #24333a;
+  --grow-soft: #6f8189;
+  --grow-line: #e7e1d6;
+  --grow-accent: #e08a6a;
+  --grow-leaf: #5c9d87;
+  --grow-sun: #edb54e;
+  background: var(--grow-bg);
+  color: var(--grow-ink);
+}
+
+@keyframes grow-breathe {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+.grow-character {
+  animation: grow-breathe 3.6s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@keyframes grow-cheer {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  30% {
+    transform: translateY(-14px) scale(1.05);
+  }
+  60% {
+    transform: translateY(0) scale(0.98);
+  }
+}
+.grow-character-cheer {
+  animation: grow-cheer 1s ease-out 2;
+}
+
+@keyframes grow-orb-drift {
+  0%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.85;
+  }
+  50% {
+    transform: translateY(-9px);
+    opacity: 0.45;
+  }
+}
+.grow-orb {
+  animation: grow-orb-drift 3s ease-in-out infinite;
+}
+.grow-orb-delay {
+  animation-delay: 0.7s;
+}
+.grow-orb-delay-2 {
+  animation-delay: 1.4s;
+}
+
+@keyframes grow-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.grow-rise {
+  animation: grow-rise 0.45s ease-out both;
+}
+
+@keyframes grow-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+  70% {
+    transform: scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.grow-pop {
+  animation: grow-pop 0.4s ease-out both;
+}

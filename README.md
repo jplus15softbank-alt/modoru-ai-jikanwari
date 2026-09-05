@@ -8,6 +8,36 @@ GitHub: https://github.com/jplus15softbank-alt/modoru-ai-jikanwari
 
 公開β版は Next.js、Supabase Auth/Postgres、Vercel を前提にしています。ログインした利用者の予定・タスク・実績・学習データは `user_id` ごとに分離され、SupabaseのRow Level Security（RLS）でも本人以外からの読み書きを拒否します。
 
+## そだつ（/grow）｜行動でキャラクターが育つMVP
+
+`/grow` は、既存の時間割アプリとは独立して動く別プロダクトのMVPです。ログイン不要で、状態は端末内（localStorage）に保存されます。
+
+体験のループ：
+
+1. 「今日は何をした？」に、やったことを自由に書く
+2. 解析が行動の意味を読みとる
+3. 6つの能力値（知性・体力・創造性・社交性・勇気・継続力）とXPが増える
+4. 成長演出が出る（数値のカウントアップ、レベルアップ、記憶、称号）
+5. レベルに応じて相棒キャラクターの見た目が3段階で変わる
+
+主なファイル：
+
+- `app/grow/page.tsx`: 画面の切り替えと記録の流れ
+- `app/api/grow/analyze/route.ts`: 行動解析API（AI＋ルールベースのフォールバック）
+- `lib/grow/analysis.ts`: 評価ルールと、増分・XPの上限を守る正規化
+- `lib/grow/state.ts`: 保存・復元、称号のマイルストーン、連続記録日数
+- `lib/grow/leveling.ts`: 必要XP（`80 + level * 20`）とキャラクターの段階
+- `components/grow/`: オンボーディング、ホーム、成長演出、履歴、プロフィール、キャラクター
+
+解析の切り替え：
+
+- `ANTHROPIC_API_KEY` があれば構造化出力でAI解析
+- 無ければ `OPENAI_API_KEY`
+- どちらも無い、または呼び出しに失敗した場合はルールベース解析にフォールバック
+
+AIが返した値も、必ずサーバー側で1回あたりの合計40ポイント・1能力15ポイント・60XPの上限に収めます。
+
+
 ## 構成
 
 - Next.js App Router / React / TypeScript
